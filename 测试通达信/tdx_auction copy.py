@@ -159,6 +159,8 @@ def calc_auc_features(
     # -------------------------
     # 竞价日内涨幅：竞价首价 → 竞价末价
     # -------------------------
+    # df_cj=df_cj.sort_values("time").reset_index(drop=True)
+    # first_price = df_cj["price"].iloc[0]
     first_price = df["price"].iloc[0]
     last_price = df["price"].iloc[-1]
 
@@ -303,11 +305,9 @@ def rank_auction(
     for code, g in df.groupby("code"):
 
         try:
-
             prev_close = None
             outstanding_share = None
             stock_name = None
-
             if code_name_map and code in code_name_map:
                 stock_name = code_name_map.get(code)
 
@@ -343,7 +343,7 @@ def rank_auction(
         )
 
     # ====================================
-    # 过滤
+    # 选股过滤条件
     # ====================================
 
     result_df = result_df.loc[
@@ -351,8 +351,9 @@ def rank_auction(
     ]
 
     result_df = result_df.loc[
-        (result_df["auction_turnover"] <= 0.3) |
-        (result_df["auction_turnover"] >= 0.05)
+        ((result_df["auction_turnover"] <= 0.5) &
+        (result_df["auction_turnover"] >= 0.05) )&
+        (result_df["price_slope"] >=1)
     ]
 
     # ====================================
@@ -494,7 +495,25 @@ def get_auction_data(df: pd.DataFrame) -> pd.DataFrame:
             dfs_ls.append(dfs)
         if not dfs_ls:
             return pd.DataFrame()
-        return pd.concat(dfs_ls, ignore_index=True)
+        
+    # 1. 合并数据
+        res_df = pd.concat(dfs_ls, ignore_index=True)
+        
+        # 2. 确保时间列转换为 datetime 类型
+        res_df['time'] = pd.to_datetime(res_df['time'])
+        
+        # 3. 获取当天的起始时间（即 00:00:00）
+        # 注意：这里假设你传入的 df 或 res_df 里有 'time' 列
+        auction_day = res_df["time"].iloc[0].normalize()
+        
+        # 4. 设定 cutoff 为当天的 09:30:00
+        cutoff = auction_day + pd.Timedelta(hours=9, minutes=30)
+        
+        # 5. 筛选：直接用完整的时间戳进行比较（不要用 .dt.time）
+        # 这样既不会报类型错误，也能准确筛选出 9:30 之前的集合竞价数据
+        res_df = res_df.loc[res_df['time'] <= cutoff]
+        
+        return res_df
 
 
 def main():
@@ -502,7 +521,7 @@ def main():
     engine = create_engine(DB_URL)
     # True: 计算 gp.stock 全部股票；False: 仅 stock_analysis 待分析股票
     use_all_stocks = True
-    use_all_stocks = False
+    # use_all_stocks = False
     df_analy = get_data(engine, is_all=use_all_stocks)
     # 以任务列表最近交易日为基准，查询其上一交易日行情
     trade_date = pd.to_datetime(df_analy["trade_date"].max()).strftime("%Y-%m-%d")
