@@ -719,8 +719,8 @@ def main():
         "stock_code": "sz001208",
         "stock_name": "华菱线缆"
     },{
-        "stock_code": "sh603203",
-        "stock_name": "快克智能"
+        "stock_code": "sh603283",
+        "stock_name": "赛腾股份"
     }])
 
 

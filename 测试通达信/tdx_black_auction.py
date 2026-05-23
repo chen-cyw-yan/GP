@@ -1,4 +1,5 @@
 from typing import Dict, Optional
+import re
 import pandas as pd
 import numpy as np
 from sqlalchemy import create_engine
@@ -15,7 +16,8 @@ import tqdm
 BLOCK_RESULT_COLUMNS = {
     "block_code": "板块代码",
     "block_name": "板块名称",
-    "block_score": "板块竞价强度",
+    "final_score": "板块竞价强度",
+    "block_score": "板块加权强度",
     "stock_count": "成分股数量",
     "join_stock_count": "参与竞价股票数",
     "up_count": "上涨家数",
@@ -25,6 +27,20 @@ BLOCK_RESULT_COLUMNS = {
     "max_stock_score": "龙头股强度",
     "leader_stock": "龙头股",
 }
+
+BLOCK_RESULT_COL_ORDER = [
+    "block_code",
+    "block_name",
+    "final_score",
+    "stock_count",
+    "join_stock_count",
+    "up_count",
+    "up_ratio",
+    "total_amount",
+    "avg_turnover",
+    "max_stock_score",
+    "leader_stock",
+]
 
 
 # =========================================
@@ -38,6 +54,22 @@ def normalize_time(series: pd.Series) -> pd.Series:
         t = t.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
 
     return t
+
+
+def to_plain_stock_code(code: str) -> Optional[str]:
+    """sh600000 / sz000001 → 6 位代码，与 tdx_block_stocks.stock_code 对齐。"""
+    s = str(code).strip().lower()
+    s = re.sub(r"^(sh|sz|bj)", "", s)
+    if len(s) == 6 and s.isdigit():
+        return s
+    return None
+
+
+def empty_block_result() -> pd.DataFrame:
+    """无板块匹配数据时的空结果表。"""
+    return pd.DataFrame(
+        columns=[BLOCK_RESULT_COLUMNS[c] for c in BLOCK_RESULT_COL_ORDER]
+    )
 
 
 # =========================================
@@ -136,7 +168,7 @@ def get_auction_data(df_stock):
 
     df = pd.concat(dfs, ignore_index=True)
 
-    df["time"] = pd.to_datetime(df["time"])
+    df["time"] = normalize_time(df["time"])
 
     auction_day = df["time"].iloc[0].normalize()
 
@@ -159,6 +191,14 @@ def calc_stock_score(
         prev_close: float,
         outstanding_share: float
 ) -> Optional[Dict]:
+
+    if (
+        prev_close is None
+        or outstanding_share is None
+        or prev_close <= 0
+        or outstanding_share <= 0
+    ):
+        return None
 
     df = df.copy()
 
@@ -352,7 +392,8 @@ def calc_all_stock_scores(
             if (
                 pd.isna(prev_close)
                 or pd.isna(outstanding_share)
-                or outstanding_share == 0
+                or prev_close <= 0
+                or outstanding_share <= 0
             ):
                 continue
 
@@ -388,20 +429,28 @@ def calc_block_strength(
         block_name,
         stock_code
     FROM gp.tdx_block_stocks
+    where block_type='概念板块'
     """
 
     block_df = pd.read_sql(sql, con=engine)
 
-    merged = stock_score_df.merge(
+    score_df = stock_score_df.copy()
+    score_df["plain_code"] = score_df["code"].map(to_plain_stock_code)
+    score_df = score_df.dropna(subset=["plain_code"])
+
+    merged = score_df.merge(
         block_df,
-        left_on="code",
+        left_on="plain_code",
         right_on="stock_code",
-        how="left"
+        how="inner",
     )
 
-    merged = merged.dropna(
-        subset=["block_code"]
-    )
+    if merged.empty:
+        print(
+            f"警告: 个股竞价 {len(stock_score_df)} 只，"
+            f"与 tdx_block_stocks 无匹配（请检查代码是否为 sh/sz 前缀）"
+        )
+        return empty_block_result()
 
     # =====================================
     # 极值处理
@@ -598,25 +647,11 @@ def calc_block_strength(
     # 输出字段
     # =====================================
 
-    result = block_rank[
-        [
-            "block_code",
-            "block_name",
-            "final_score",
-            "stock_count",
-            "join_stock_count",
-            "up_count",
-            "up_ratio",
-            "total_amount",
-            "avg_turnover",
-            "max_stock_score",
-            "leader_stock"
-        ]
-    ]
+    result = block_rank[BLOCK_RESULT_COL_ORDER]
 
     result.columns = [
         BLOCK_RESULT_COLUMNS[c]
-        for c in result.columns
+        for c in BLOCK_RESULT_COL_ORDER
     ]
 
     return result
@@ -688,6 +723,10 @@ def main():
         stock_score_df,
         engine
     )
+
+    if block_result.empty:
+        print("无板块竞价结果")
+        return
 
     # =====================================
     # 输出
