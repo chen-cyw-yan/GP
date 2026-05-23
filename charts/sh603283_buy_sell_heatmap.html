@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>sh603283 买卖足迹图</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0d0d0d; color: #d1d4dc; font-family: "Microsoft YaHei","Segoe UI",sans-serif; overflow: hidden; }
+    .header { display: flex; align-items: center; gap: 20px; padding: 8px 16px; background: #131722; border-bottom: 1px solid #2a2e39; flex-wrap: wrap; }
+    .symbol { font-size: 15px; font-weight: bold; color: #fff; }
+    .meta { font-size: 12px; color: #787b86; }
+    .legend { display: flex; gap: 14px; font-size: 11px; }
+    .legend span { display: flex; align-items: center; gap: 4px; }
+    .dot { width: 10px; height: 10px; border-radius: 2px; }
+    .dot-red { background: #ef232a; }
+    .dot-green { background: #14b143; }
+    #wrap { display: flex; flex-direction: column; height: 100vh; }
+    #main-area { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    #chart-area { flex: 1; position: relative; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+    #chart-scroll { position: relative; height: 100%; min-width: 100%; }
+    canvas { display: block; height: 100%; }
+    #chart-overlay { position: absolute; top: 0; left: 0; pointer-events: none; z-index: 3; }
+    .crosshair-h { position: absolute; height: 0; border-top: 1px dashed rgba(255,200,80,0.85); display: none; }
+    .crosshair-price { position: absolute; display: none; padding: 1px 5px; font: 11px monospace; color: #ffc850; background: rgba(19,23,34,0.92); border: 1px solid #434651; border-radius: 3px; white-space: nowrap; }
+    #bar-tooltip { position: fixed; display: none; z-index: 20; padding: 8px 10px; font-size: 11px; line-height: 1.55; color: #d1d4dc; background: rgba(19,23,34,0.96); border: 1px solid #434651; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.45); pointer-events: none; white-space: nowrap; }
+    #bar-tooltip .tt-date { color: #787b86; margin-bottom: 4px; }
+    #bar-tooltip .tt-buy { color: #ef232a; }
+    #bar-tooltip .tt-sell { color: #14b143; }
+    #datazoom-chart { height: 44px; flex-shrink: 0; border-top: 1px solid #2a2e39; }
+    .toolbar { position: absolute; top: 6px; right: 68px; display: flex; gap: 6px; z-index: 5; }
+    .toolbar button { background: #2a2e39; color: #d1d4dc; border: 1px solid #434651; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+    .toolbar button:hover { background: #363a45; }
+    .hint { position: absolute; top: 8px; left: 10px; font-size: 11px; color: #787b86; pointer-events: none; z-index: 5; }
+    #stats { height: 88px; overflow-x: auto; overflow-y: hidden; border-top: 1px solid #2a2e39; background: #1e222d; }
+    #stats-inner { min-width: 100%; }
+    table { border-collapse: collapse; font-size: 11px; table-layout: fixed; }
+    th.label, td.label { width: 52px; min-width: 52px; position: sticky; left: 0; z-index: 2; background: #2a2e39; }
+    td.label { background: #1e222d; }
+    th { background: #2a2e39; color: #787b86; }
+    th, td { border: 1px solid #2a2e39; padding: 3px 4px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pos { color: #ef232a; }
+    .neg { color: #14b143; }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <div class="header">
+    <div class="symbol">sh603283 买卖足迹图 · Bid/Ask Volume Profile</div>
+    <div class="meta">近 30 个交易日 · 每列=1天 · 左Bid(主动卖) 右Ask(主动买) · 底部 dataZoom 缩放/滑动</div>
+    <div class="legend">
+      <span><i class="dot dot-red"></i>主买(Ask)</span>
+      <span><i class="dot dot-green"></i>主卖(Bid)</span>
+    </div>
+  </div>
+  <div id="main-area">
+    <div id="chart-area">
+      <div id="chart-scroll">
+        <canvas id="canvas"></canvas>
+        <div id="chart-overlay">
+          <div id="crosshair-line" class="crosshair-h"></div>
+          <div id="crosshair-price" class="crosshair-price"></div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button id="btnLatest" title="显示最近日期">最新</button>
+        <button id="btnReset" title="重置缩放">重置</button>
+      </div>
+      <div class="hint">Y轴随可见日期自动贴合 · 悬停量柱看明细 · Shift+滚轮手动缩放价格 · 底部 dataZoom 缩放日期</div>
+    </div>
+    <div id="datazoom-chart"></div>
+  </div>
+  <div id="stats"><div id="stats-inner"><table id="statsTable"></table></div></div>
+</div>
+<div id="bar-tooltip"></div>
+<script>
+const DATA = {"stock": "sh603283", "price_step": 0.2, "price_min": 43.28, "price_max": 72.69, "date_from": "2026-04-08", "date_to": "2026-05-22", "days": [{"date": "2026-04-08", "buckets": [{"price": 43.2, "avg_price": 43.3426, "volume": 1772, "sell": 1088, "buy": 684, "delta": -404}, {"price": 43.4, "avg_price": 43.5195, "volume": 20127, "sell": 11069, "buy": 9057, "delta": -2012}, {"price": 43.6, "avg_price": 43.6881, "volume": 28330, "sell": 10334, "buy": 17995, "delta": 7661}, {"price": 43.8, "avg_price": 43.8979, "volume": 11124, "sell": 5070, "buy": 6053, "delta": 983}, {"price": 44.0, "avg_price": 44.0848, "volume": 21252, "sell": 8401, "buy": 12850, "delta": 4449}, {"price": 44.2, "avg_price": 44.2756, "volume": 8223, "sell": 2015, "buy": 6208, "delta": 4193}, {"price": 44.4, "avg_price": 44.5392, "volume": 9841, "sell": 4822, "buy": 5019, "delta": 197}, {"price": 44.6, "avg_price": 44.6158, "volume": 4101, "sell": 1014, "buy": 3087, "delta": 2073}], "volume": 104770, "buy_volume": 60955, "sell_volume": 43815, "delta": 17140, "open": 43.48, "close": 44.59, "high": 44.65, "low": 43.28, "cvd": 17140}, {"date": "2026-04-09", "buckets": [{"price": 44.0, "avg_price": 44.1366, "volume": 4435, "sell": 2977, "buy": 1458, "delta": -1519}, {"price": 44.2, "avg_price": 44.3141, "volume": 7893, "sell": 3654, "buy": 4239, "delta": 585}, {"price": 44.4, "avg_price": 44.5138, "volume": 3260, "sell": 1282, "buy": 1977, "delta": 695}, {"price": 44.6, "avg_price": 44.7059, "volume": 6698, "sell": 2545, "buy": 4152, "delta": 1607}, {"price": 44.8, "avg_price": 44.8943, "volume": 14495, "sell": 6774, "buy": 7720, "delta": 946}, {"price": 45.0, "avg_price": 45.0703, "volume": 7487, "sell": 3123, "buy": 4364, "delta": 1241}, {"price": 45.2, "avg_price": 45.3221, "volume": 9258, "sell": 3955, "buy": 5302, "delta": 1347}, {"price": 45.4, "avg_price": 45.5024, "volume": 16203, "sell": 7365, "buy": 8838, "delta": 1473}, {"price": 45.6, "avg_price": 45.7114, "volume": 10149, "sell": 5344, "buy": 4804, "delta": -540}, {"price": 45.8, "avg_price": 45.9094, "volume": 10096, "sell": 4230, "buy": 5866, "delta": 1636}, {"price": 46.0, "avg_price": 46.0888, "volume": 11047, "sell": 3971, "buy": 7076, "delta": 3105}, {"price": 46.2, "avg_price": 46.3325, "volume": 18122, "sell": 7561, "buy": 10561, "delta": 3000}, {"price": 46.4, "avg_price": 46.4825, "volume": 24069, "sell": 9793, "buy": 14275, "delta": 4482}, {"price": 46.6, "avg_price": 46.6779, "volume": 7932, "sell": 2404, "buy": 5528, "delta": 3124}, {"price": 46.8, "avg_price": 46.9201, "volume": 7881, "sell": 3491, "buy": 4389, "delta": 898}, {"price": 47.0, "avg_price": 47.0625, "volume": 10230, "sell": 3339, "buy": 6890, "delta": 3551}], "volume": 169255, "buy_volume": 97443, "sell_volume": 71812, "delta": 25631, "open": 44.16, "close": 46.36, "high": 47.15, "low": 44.06, "cvd": 42771}, {"date": "2026-04-10", "buckets": [{"price": 45.8, "avg_price": 45.9527, "volume": 3520, "sell": 2353, "buy": 1166, "delta": -1187}, {"price": 46.0, "avg_price": 46.0595, "volume": 13428, "sell": 7384, "buy": 6043, "delta": -1341}, {"price": 46.2, "avg_price": 46.2942, "volume": 23625, "sell": 11435, "buy": 12190, "delta": 755}, {"price": 46.4, "avg_price": 46.5055, "volume": 19655, "sell": 9707, "buy": 9948, "delta": 241}, {"price": 46.6, "avg_price": 46.6968, "volume": 21791, "sell": 10122, "buy": 11669, "delta": 1547}, {"price": 46.8, "avg_price": 46.9097, "volume": 18241, "sell": 7705, "buy": 10535, "delta": 2830}, {"price": 47.0, "avg_price": 47.0896, "volume": 23992, "sell": 10700, "buy": 13292, "delta": 2592}, {"price": 47.2, "avg_price": 47.2452, "volume": 6150, "sell": 2362, "buy": 3787, "delta": 1425}], "volume": 130402, "buy_volume": 68632, "sell_volume": 61770, "delta": 6862, "open": 46.72, "close": 45.91, "high": 47.35, "low": 45.91, "cvd": 49633}, {"date": "2026-04-13", "buckets": [{"price": 45.2, "avg_price": 45.3878, "volume": 2382, "sell": 1365, "buy": 1017, "delta": -348}, {"price": 45.4, "avg_price": 45.498, "volume": 11098, "sell": 4248, "buy": 6850, "delta": 2602}, {"price": 45.6, "avg_price": 45.7113, "volume": 10022, "sell": 4298, "buy": 5723, "delta": 1425}, {"price": 45.8, "avg_price": 45.9041, "volume": 7349, "sell": 2254, "buy": 5094, "delta": 2840}, {"price": 46.0, "avg_price": 46.0856, "volume": 10595, "sell": 5451, "buy": 5144, "delta": -307}, {"price": 46.2, "avg_price": 46.2881, "volume": 7131, "sell": 3391, "buy": 3739, "delta": 348}, {"price": 46.4, "avg_price": 46.5169, "volume": 4708, "sell": 1820, "buy": 2888, "delta": 1068}, {"price": 46.6, "avg_price": 46.6961, "volume": 11395, "sell": 6625, "buy": 4770, "delta": -1855}, {"price": 46.8, "avg_price": 46.9037, "volume": 10463, "sell": 4546, "buy": 5917, "delta": 1371}, {"price": 47.0, "avg_price": 47.1112, "volume": 8625, "sell": 3762, "buy": 4863, "delta": 1101}, {"price": 47.2, "avg_price": 47.2997, "volume": 2978, "sell": 377, "buy": 2601, "delta": 2224}, {"price": 47.4, "avg_price": 47.5077, "volume": 2287, "sell": 0, "buy": 2287, "delta": 2287}, {"price": 47.6, "avg_price": 47.7308, "volume": 3678, "sell": 2061, "buy": 1617, "delta": -444}, {"price": 47.8, "avg_price": 47.948, "volume": 2268, "sell": 0, "buy": 2268, "delta": 2268}, {"price": 48.0, "avg_price": 48.1112, "volume": 6217, "sell": 2410, "buy": 3807, "delta": 1397}, {"price": 48.2, "avg_price": 48.2793, "volume": 4144, "sell": 1498, "buy": 2645, "delta": 1147}, {"price": 48.4, "avg_price": 48.4856, "volume": 7062, "sell": 1895, "buy": 5167, "delta": 3272}, {"price": 48.6, "avg_price": 48.7478, "volume": 7722, "sell": 2374, "buy": 5348, "delta": 2974}, {"price": 48.8, "avg_price": 48.9579, "volume": 2078, "sell": 682, "buy": 1396, "delta": 714}, {"price": 49.0, "avg_price": 49.0627, "volume": 6779, "sell": 2011, "buy": 4767, "delta": 2756}, {"price": 49.2, "avg_price": 49.2971, "volume": 4401, "sell": 1576, "buy": 2825, "delta": 1249}, {"price": 49.4, "avg_price": 49.4603, "volume": 7264, "sell": 2263, "buy": 5001, "delta": 2738}, {"price": 49.6, "avg_price": 49.6916, "volume": 4365, "sell": 590, "buy": 3775, "delta": 3185}, {"price": 49.8, "avg_price": 49.8821, "volume": 7001, "sell": 4520, "buy": 2481, "delta": -2039}, {"price": 50.0, "avg_price": 50.0467, "volume": 4921, "sell": 1088, "buy": 3832, "delta": 2744}, {"price": 50.2, "avg_price": 50.2042, "volume": 3358, "sell": 715, "buy": 2643, "delta": 1928}, {"price": 50.4, "avg_price": 50.4998, "volume": 57724, "sell": 47396, "buy": 10327, "delta": -37069}], "volume": 218015, "buy_volume": 108795, "sell_volume": 109219, "delta": -424, "open": 45.45, "close": 50.5, "high": 50.5, "low": 45.36, "cvd": 49209}, {"date": "2026-04-14", "buckets": [{"price": 49.8, "avg_price": 49.9607, "volume": 4062, "sell": 2762, "buy": 1300, "delta": -1462}, {"price": 50.0, "avg_price": 50.0814, "volume": 13028, "sell": 5926, "buy": 7101, "delta": 1175}, {"price": 50.2, "avg_price": 50.302, "volume": 17952, "sell": 11186, "buy": 6765, "delta": -4421}, {"price": 50.4, "avg_price": 50.5092, "volume": 36924, "sell": 19795, "buy": 17129, "delta": -2666}, {"price": 50.6, "avg_price": 50.6746, "volume": 25525, "sell": 9434, "buy": 16090, "delta": 6656}, {"price": 50.8, "avg_price": 50.9501, "volume": 29412, "sell": 18003, "buy": 11408, "delta": -6595}, {"price": 51.0, "avg_price": 51.08, "volume": 57380, "sell": 23456, "buy": 33923, "delta": 10467}, {"price": 51.2, "avg_price": 51.2764, "volume": 28012, "sell": 12521, "buy": 15491, "delta": 2970}, {"price": 51.4, "avg_price": 51.5068, "volume": 26304, "sell": 9509, "buy": 16795, "delta": 7286}, {"price": 51.6, "avg_price": 51.6844, "volume": 21637, "sell": 7912, "buy": 13725, "delta": 5813}, {"price": 51.8, "avg_price": 51.886, "volume": 8311, "sell": 1402, "buy": 6909, "delta": 5507}], "volume": 268547, "buy_volume": 146638, "sell_volume": 121908, "delta": 24730, "open": 51.32, "close": 51.05, "high": 51.98, "low": 49.88, "cvd": 73939}, {"date": "2026-04-15", "buckets": [{"price": 48.8, "avg_price": 48.99, "volume": 483, "sell": 483, "buy": 0, "delta": -483}, {"price": 49.0, "avg_price": 49.0877, "volume": 13332, "sell": 5275, "buy": 8056, "delta": 2781}, {"price": 49.2, "avg_price": 49.2879, "volume": 18476, "sell": 8680, "buy": 9795, "delta": 1115}, {"price": 49.4, "avg_price": 49.526, "volume": 8772, "sell": 3663, "buy": 5109, "delta": 1446}, {"price": 49.6, "avg_price": 49.6895, "volume": 10458, "sell": 4800, "buy": 5657, "delta": 857}, {"price": 49.8, "avg_price": 49.9469, "volume": 7048, "sell": 4538, "buy": 2510, "delta": -2028}, {"price": 50.0, "avg_price": 50.0837, "volume": 14428, "sell": 7597, "buy": 6831, "delta": -766}, {"price": 50.2, "avg_price": 50.3221, "volume": 27312, "sell": 13810, "buy": 13502, "delta": -308}, {"price": 50.4, "avg_price": 50.5014, "volume": 22318, "sell": 12395, "buy": 9923, "delta": -2472}, {"price": 50.6, "avg_price": 50.7075, "volume": 18536, "sell": 8574, "buy": 9962, "delta": 1388}, {"price": 50.8, "avg_price": 50.8898, "volume": 10308, "sell": 4245, "buy": 6062, "delta": 1817}, {"price": 51.0, "avg_price": 51.048, "volume": 5480, "sell": 2515, "buy": 2965, "delta": 450}, {"price": 51.2, "avg_price": 51.21, "volume": 91, "sell": 0, "buy": 91, "delta": 91}], "volume": 157042, "buy_volume": 80465, "sell_volume": 76577, "delta": 3888, "open": 51.05, "close": 49.29, "high": 51.21, "low": 48.99, "cvd": 77827}, {"date": "2026-04-16", "buckets": [{"price": 49.0, "avg_price": 49.1776, "volume": 1699, "sell": 1134, "buy": 565, "delta": -569}, {"price": 49.2, "avg_price": 49.2995, "volume": 45331, "sell": 24088, "buy": 21242, "delta": -2846}, {"price": 49.4, "avg_price": 49.5188, "volume": 19884, "sell": 11504, "buy": 8380, "delta": -3124}, {"price": 49.6, "avg_price": 49.6879, "volume": 20197, "sell": 9830, "buy": 10366, "delta": 536}, {"price": 49.8, "avg_price": 49.8958, "volume": 10356, "sell": 5103, "buy": 5253, "delta": 150}, {"price": 50.0, "avg_price": 50.099, "volume": 5065, "sell": 2212, "buy": 2853, "delta": 641}, {"price": 50.2, "avg_price": 50.2155, "volume": 1067, "sell": 302, "buy": 765, "delta": 463}], "volume": 103599, "buy_volume": 49425, "sell_volume": 54174, "delta": -4749, "open": 49.36, "close": 49.29, "high": 50.26, "low": 49.14, "cvd": 73078}, {"date": "2026-04-17", "buckets": [{"price": 48.4, "avg_price": 48.5877, "volume": 317, "sell": 165, "buy": 152, "delta": -13}, {"price": 48.6, "avg_price": 48.7509, "volume": 7572, "sell": 4632, "buy": 2940, "delta": -1692}, {"price": 48.8, "avg_price": 48.8746, "volume": 8904, "sell": 3241, "buy": 5662, "delta": 2421}, {"price": 49.0, "avg_price": 49.0573, "volume": 3483, "sell": 1136, "buy": 2347, "delta": 1211}, {"price": 49.2, "avg_price": 49.2941, "volume": 5105, "sell": 2117, "buy": 2988, "delta": 871}, {"price": 49.4, "avg_price": 49.5043, "volume": 5445, "sell": 2241, "buy": 3204, "delta": 963}, {"price": 49.6, "avg_price": 49.7186, "volume": 4764, "sell": 2568, "buy": 2195, "delta": -373}, {"price": 49.8, "avg_price": 49.8622, "volume": 6645, "sell": 2117, "buy": 4527, "delta": 2410}, {"price": 50.0, "avg_price": 50.1067, "volume": 10984, "sell": 5361, "buy": 5622, "delta": 261}, {"price": 50.2, "avg_price": 50.2848, "volume": 7550, "sell": 3571, "buy": 3978, "delta": 407}, {"price": 50.4, "avg_price": 50.5076, "volume": 9137, "sell": 4463, "buy": 4674, "delta": 211}, {"price": 50.6, "avg_price": 50.7036, "volume": 36726, "sell": 19240, "buy": 17485, "delta": -1755}, {"price": 50.8, "avg_price": 50.893, "volume": 28641, "sell": 15317, "buy": 13323, "delta": -1994}, {"price": 51.0, "avg_price": 51.0616, "volume": 22607, "sell": 8217, "buy": 14389, "delta": 6172}, {"price": 51.2, "avg_price": 51.2591, "volume": 3244, "sell": 859, "buy": 2385, "delta": 1526}], "volume": 161124, "buy_volume": 85875, "sell_volume": 75249, "delta": 10626, "open": 49.0, "close": 50.67, "high": 51.37, "low": 48.58, "cvd": 83704}, {"date": "2026-04-20", "buckets": [{"price": 50.0, "avg_price": 50.1494, "volume": 4132, "sell": 2815, "buy": 1317, "delta": -1498}, {"price": 50.2, "avg_price": 50.275, "volume": 10989, "sell": 4688, "buy": 6301, "delta": 1613}, {"price": 50.4, "avg_price": 50.5477, "volume": 5853, "sell": 4160, "buy": 1692, "delta": -2468}, {"price": 50.6, "avg_price": 50.7097, "volume": 36347, "sell": 22181, "buy": 14165, "delta": -8016}, {"price": 50.8, "avg_price": 50.8859, "volume": 36030, "sell": 18445, "buy": 17585, "delta": -860}, {"price": 51.0, "avg_price": 51.0864, "volume": 21786, "sell": 11182, "buy": 10603, "delta": -579}, {"price": 51.2, "avg_price": 51.2646, "volume": 7289, "sell": 2540, "buy": 4749, "delta": 2209}], "volume": 122426, "buy_volume": 56413, "sell_volume": 66012, "delta": -9599, "open": 50.77, "close": 50.82, "high": 51.37, "low": 50.11, "cvd": 74105}, {"date": "2026-04-21", "buckets": [{"price": 50.0, "avg_price": 50.1406, "volume": 5284, "sell": 4098, "buy": 1185, "delta": -2913}, {"price": 50.2, "avg_price": 50.2971, "volume": 12377, "sell": 7032, "buy": 5345, "delta": -1687}, {"price": 50.4, "avg_price": 50.5281, "volume": 33785, "sell": 20639, "buy": 13145, "delta": -7494}, {"price": 50.6, "avg_price": 50.6859, "volume": 18282, "sell": 8045, "buy": 10236, "delta": 2191}, {"price": 50.8, "avg_price": 50.8732, "volume": 11783, "sell": 6566, "buy": 5217, "delta": -1349}, {"price": 51.0, "avg_price": 51.0801, "volume": 2771, "sell": 664, "buy": 2107, "delta": 1443}], "volume": 84282, "buy_volume": 37236, "sell_volume": 47045, "delta": -9809, "open": 50.85, "close": 50.5, "high": 51.15, "low": 50.08, "cvd": 64296}, {"date": "2026-04-22", "buckets": [{"price": 50.0, "avg_price": 50.1206, "volume": 6037, "sell": 3609, "buy": 2428, "delta": -1181}, {"price": 50.2, "avg_price": 50.2962, "volume": 12339, "sell": 5056, "buy": 7283, "delta": 2227}, {"price": 50.4, "avg_price": 50.5029, "volume": 5880, "sell": 2413, "buy": 3467, "delta": 1054}, {"price": 50.6, "avg_price": 50.715, "volume": 12746, "sell": 5627, "buy": 7119, "delta": 1492}, {"price": 50.8, "avg_price": 50.8946, "volume": 18522, "sell": 6511, "buy": 12011, "delta": 5500}, {"price": 51.0, "avg_price": 51.0808, "volume": 11156, "sell": 4822, "buy": 6333, "delta": 1511}, {"price": 51.2, "avg_price": 51.3154, "volume": 32803, "sell": 17119, "buy": 15684, "delta": -1435}, {"price": 51.4, "avg_price": 51.4938, "volume": 32417, "sell": 14328, "buy": 18088, "delta": 3760}, {"price": 51.6, "avg_price": 51.6, "volume": 1685, "sell": 0, "buy": 1685, "delta": 1685}], "volume": 133585, "buy_volume": 74099, "sell_volume": 59486, "delta": 14613, "open": 50.02, "close": 51.49, "high": 51.6, "low": 50.02, "cvd": 78909}, {"date": "2026-04-23", "buckets": [{"price": 49.8, "avg_price": 49.9475, "volume": 2197, "sell": 1064, "buy": 1132, "delta": 68}, {"price": 50.0, "avg_price": 50.0746, "volume": 15043, "sell": 8614, "buy": 6429, "delta": -2185}, {"price": 50.2, "avg_price": 50.3135, "volume": 10954, "sell": 6376, "buy": 4578, "delta": -1798}, {"price": 50.4, "avg_price": 50.5006, "volume": 27553, "sell": 15326, "buy": 12227, "delta": -3099}, {"price": 50.6, "avg_price": 50.6791, "volume": 27961, "sell": 15665, "buy": 12296, "delta": -3369}, {"price": 50.8, "avg_price": 50.8891, "volume": 1505, "sell": 1281, "buy": 224, "delta": -1057}, {"price": 51.0, "avg_price": 51.123, "volume": 3381, "sell": 2371, "buy": 1010, "delta": -1361}, {"price": 51.2, "avg_price": 51.2975, "volume": 7285, "sell": 4815, "buy": 2470, "delta": -2345}, {"price": 51.4, "avg_price": 51.4855, "volume": 10444, "sell": 5621, "buy": 4823, "delta": -798}, {"price": 51.6, "avg_price": 51.7163, "volume": 9713, "sell": 6064, "buy": 3648, "delta": -2416}, {"price": 51.8, "avg_price": 51.8536, "volume": 4830, "sell": 2670, "buy": 2160, "delta": -510}, {"price": 52.0, "avg_price": 52.1228, "volume": 457, "sell": 127, "buy": 330, "delta": 203}], "volume": 121323, "buy_volume": 51328, "sell_volume": 69995, "delta": -18667, "open": 51.71, "close": 50.49, "high": 52.17, "low": 49.91, "cvd": 60242}, {"date": "2026-04-24", "buckets": [{"price": 49.6, "avg_price": 49.7218, "volume": 14194, "sell": 9060, "buy": 5133, "delta": -3927}, {"price": 49.8, "avg_price": 49.8994, "volume": 22410, "sell": 11523, "buy": 10886, "delta": -637}, {"price": 50.0, "avg_price": 50.0838, "volume": 21701, "sell": 10388, "buy": 11312, "delta": 924}, {"price": 50.2, "avg_price": 50.2805, "volume": 17403, "sell": 7157, "buy": 10246, "delta": 3089}, {"price": 50.4, "avg_price": 50.4828, "volume": 4825, "sell": 1761, "buy": 3064, "delta": 1303}, {"price": 50.6, "avg_price": 50.6654, "volume": 1450, "sell": 699, "buy": 751, "delta": 52}], "volume": 81983, "buy_volume": 41393, "sell_volume": 40589, "delta": 804, "open": 50.2, "close": 49.68, "high": 50.71, "low": 49.63, "cvd": 61046}, {"date": "2026-04-27", "buckets": [{"price": 49.4, "avg_price": 49.5449, "volume": 3303, "sell": 1689, "buy": 1613, "delta": -76}, {"price": 49.6, "avg_price": 49.7004, "volume": 31708, "sell": 16715, "buy": 14993, "delta": -1722}, {"price": 49.8, "avg_price": 49.8983, "volume": 28596, "sell": 14071, "buy": 14525, "delta": 454}, {"price": 50.0, "avg_price": 50.0748, "volume": 16172, "sell": 7094, "buy": 9077, "delta": 1983}, {"price": 50.2, "avg_price": 50.2569, "volume": 7580, "sell": 2683, "buy": 4897, "delta": 2214}, {"price": 50.4, "avg_price": 50.4254, "volume": 70, "sell": 0, "buy": 70, "delta": 70}], "volume": 87429, "buy_volume": 45176, "sell_volume": 42253, "delta": 2923, "open": 49.55, "close": 49.7, "high": 50.43, "low": 49.5, "cvd": 63969}, {"date": "2026-04-28", "buckets": [{"price": 52.4, "avg_price": 52.5, "volume": 4601, "sell": 2300, "buy": 2300, "delta": 0}, {"price": 52.6, "avg_price": 52.7098, "volume": 3308, "sell": 3007, "buy": 301, "delta": -2706}, {"price": 52.8, "avg_price": 52.915, "volume": 1886, "sell": 890, "buy": 996, "delta": 106}, {"price": 53.0, "avg_price": 53.0852, "volume": 7644, "sell": 2227, "buy": 5417, "delta": 3190}, {"price": 53.2, "avg_price": 53.3373, "volume": 3505, "sell": 1951, "buy": 1554, "delta": -397}, {"price": 53.4, "avg_price": 53.4877, "volume": 18192, "sell": 6643, "buy": 11549, "delta": 4906}, {"price": 53.6, "avg_price": 53.6925, "volume": 18815, "sell": 8319, "buy": 10496, "delta": 2177}, {"price": 53.8, "avg_price": 53.8949, "volume": 28298, "sell": 13572, "buy": 14725, "delta": 1153}, {"price": 54.0, "avg_price": 54.0853, "volume": 11373, "sell": 4392, "buy": 6981, "delta": 2589}, {"price": 54.2, "avg_price": 54.2785, "volume": 13117, "sell": 5512, "buy": 7605, "delta": 2093}, {"price": 54.4, "avg_price": 54.465, "volume": 7316, "sell": 2222, "buy": 5094, "delta": 2872}, {"price": 54.6, "avg_price": 54.6669, "volume": 43519, "sell": 25972, "buy": 17546, "delta": -8426}], "volume": 161574, "buy_volume": 84565, "sell_volume": 77008, "delta": 7557, "open": 52.5, "close": 54.67, "high": 54.67, "low": 52.5, "cvd": 71526}, {"date": "2026-04-29", "buckets": [{"price": 52.6, "avg_price": 52.7284, "volume": 2679, "sell": 1245, "buy": 1434, "delta": 189}, {"price": 52.8, "avg_price": 52.8941, "volume": 13505, "sell": 6197, "buy": 7307, "delta": 1110}, {"price": 53.0, "avg_price": 53.1118, "volume": 26258, "sell": 12276, "buy": 13982, "delta": 1706}, {"price": 53.2, "avg_price": 53.2781, "volume": 16742, "sell": 11152, "buy": 5590, "delta": -5562}, {"price": 53.4, "avg_price": 53.4912, "volume": 10170, "sell": 5332, "buy": 4837, "delta": -495}, {"price": 53.6, "avg_price": 53.7373, "volume": 33751, "sell": 16369, "buy": 17382, "delta": 1013}, {"price": 53.8, "avg_price": 53.9053, "volume": 67610, "sell": 38731, "buy": 28879, "delta": -9852}, {"price": 54.0, "avg_price": 54.0702, "volume": 44509, "sell": 19770, "buy": 24738, "delta": 4968}, {"price": 54.2, "avg_price": 54.267, "volume": 15030, "sell": 7972, "buy": 7058, "delta": -914}], "volume": 230254, "buy_volume": 111208, "sell_volume": 119045, "delta": -7837, "open": 53.18, "close": 53.8, "high": 54.38, "low": 52.68, "cvd": 63689}, {"date": "2026-04-30", "buckets": [{"price": 53.4, "avg_price": 53.5149, "volume": 1061, "sell": 689, "buy": 371, "delta": -318}, {"price": 53.6, "avg_price": 53.7413, "volume": 8020, "sell": 5435, "buy": 2585, "delta": -2850}, {"price": 53.8, "avg_price": 53.9157, "volume": 54810, "sell": 34270, "buy": 20540, "delta": -13730}, {"price": 54.0, "avg_price": 54.0618, "volume": 59651, "sell": 32477, "buy": 27174, "delta": -5303}, {"price": 54.2, "avg_price": 54.2838, "volume": 10685, "sell": 5530, "buy": 5154, "delta": -376}, {"price": 54.4, "avg_price": 54.5017, "volume": 8454, "sell": 4730, "buy": 3724, "delta": -1006}, {"price": 54.6, "avg_price": 54.6927, "volume": 9270, "sell": 3816, "buy": 5454, "delta": 1638}, {"price": 54.8, "avg_price": 54.9325, "volume": 6004, "sell": 2637, "buy": 3367, "delta": 730}, {"price": 55.0, "avg_price": 55.0669, "volume": 8713, "sell": 4180, "buy": 4533, "delta": 353}, {"price": 55.2, "avg_price": 55.2286, "volume": 618, "sell": 264, "buy": 354, "delta": 90}], "volume": 167286, "buy_volume": 73257, "sell_volume": 94029, "delta": -20772, "open": 53.98, "close": 53.83, "high": 55.25, "low": 53.47, "cvd": 42917}, {"date": "2026-05-06", "buckets": [{"price": 54.6, "avg_price": 54.7891, "volume": 1421, "sell": 792, "buy": 629, "delta": -163}, {"price": 54.8, "avg_price": 54.9125, "volume": 30656, "sell": 15724, "buy": 14931, "delta": -793}, {"price": 55.0, "avg_price": 55.0725, "volume": 5448, "sell": 3076, "buy": 2371, "delta": -705}, {"price": 55.2, "avg_price": 55.3036, "volume": 11972, "sell": 6788, "buy": 5183, "delta": -1605}, {"price": 55.4, "avg_price": 55.4738, "volume": 9784, "sell": 5176, "buy": 4608, "delta": -568}, {"price": 55.6, "avg_price": 55.7025, "volume": 15064, "sell": 9329, "buy": 5734, "delta": -3595}, {"price": 55.8, "avg_price": 55.9169, "volume": 36000, "sell": 19362, "buy": 16638, "delta": -2724}, {"price": 56.0, "avg_price": 56.0771, "volume": 39603, "sell": 16945, "buy": 22658, "delta": 5713}, {"price": 56.2, "avg_price": 56.3073, "volume": 8849, "sell": 4261, "buy": 4587, "delta": 326}, {"price": 56.4, "avg_price": 56.4606, "volume": 14996, "sell": 8203, "buy": 6792, "delta": -1411}, {"price": 56.6, "avg_price": 56.7087, "volume": 13709, "sell": 8779, "buy": 4930, "delta": -3849}, {"price": 56.8, "avg_price": 56.9024, "volume": 21751, "sell": 8927, "buy": 12823, "delta": 3896}, {"price": 57.0, "avg_price": 57.0839, "volume": 5940, "sell": 2617, "buy": 3323, "delta": 706}, {"price": 57.2, "avg_price": 57.2314, "volume": 696, "sell": 346, "buy": 350, "delta": 4}], "volume": 215889, "buy_volume": 105560, "sell_volume": 110328, "delta": -4768, "open": 56.48, "close": 54.85, "high": 57.28, "low": 54.77, "cvd": 38149}, {"date": "2026-05-07", "buckets": [{"price": 54.6, "avg_price": 54.7807, "volume": 740, "sell": 317, "buy": 423, "delta": 106}, {"price": 54.8, "avg_price": 54.8757, "volume": 1878, "sell": 1318, "buy": 560, "delta": -758}, {"price": 55.0, "avg_price": 55.095, "volume": 4815, "sell": 2819, "buy": 1995, "delta": -824}, {"price": 55.2, "avg_price": 55.3067, "volume": 17993, "sell": 8977, "buy": 9016, "delta": 39}, {"price": 55.4, "avg_price": 55.5, "volume": 33430, "sell": 14800, "buy": 18629, "delta": 3829}, {"price": 55.6, "avg_price": 55.7165, "volume": 50169, "sell": 23190, "buy": 26979, "delta": 3789}, {"price": 55.8, "avg_price": 55.8654, "volume": 39318, "sell": 15432, "buy": 23886, "delta": 8454}], "volume": 148343, "buy_volume": 81489, "sell_volume": 66854, "delta": 14635, "open": 55.49, "close": 55.95, "high": 55.95, "low": 54.77, "cvd": 52784}, {"date": "2026-05-08", "buckets": [{"price": 54.2, "avg_price": 54.3415, "volume": 1131, "sell": 672, "buy": 459, "delta": -213}, {"price": 54.4, "avg_price": 54.5012, "volume": 5355, "sell": 3314, "buy": 2040, "delta": -1274}, {"price": 54.6, "avg_price": 54.7099, "volume": 37281, "sell": 21558, "buy": 15722, "delta": -5836}, {"price": 54.8, "avg_price": 54.8898, "volume": 20840, "sell": 10749, "buy": 10090, "delta": -659}, {"price": 55.0, "avg_price": 55.1011, "volume": 32446, "sell": 17223, "buy": 15222, "delta": -2001}, {"price": 55.2, "avg_price": 55.2711, "volume": 17422, "sell": 8325, "buy": 9097, "delta": 772}, {"price": 55.4, "avg_price": 55.5204, "volume": 5354, "sell": 2232, "buy": 3121, "delta": 889}, {"price": 55.6, "avg_price": 55.6659, "volume": 7369, "sell": 3060, "buy": 4308, "delta": 1248}], "volume": 127198, "buy_volume": 60062, "sell_volume": 67136, "delta": -7074, "open": 54.83, "close": 54.7, "high": 55.77, "low": 54.31, "cvd": 45710}, {"date": "2026-05-11", "buckets": [{"price": 56.0, "avg_price": 56.1473, "volume": 1416, "sell": 907, "buy": 509, "delta": -398}, {"price": 56.2, "avg_price": 56.2987, "volume": 8343, "sell": 4314, "buy": 4029, "delta": -285}, {"price": 56.4, "avg_price": 56.4687, "volume": 10619, "sell": 5219, "buy": 5399, "delta": 180}, {"price": 56.6, "avg_price": 56.6823, "volume": 5202, "sell": 2870, "buy": 2332, "delta": -538}, {"price": 56.8, "avg_price": 56.8909, "volume": 8646, "sell": 3258, "buy": 5388, "delta": 2130}, {"price": 57.0, "avg_price": 57.0881, "volume": 16275, "sell": 7649, "buy": 8625, "delta": 976}, {"price": 57.2, "avg_price": 57.2974, "volume": 14821, "sell": 5228, "buy": 9592, "delta": 4364}, {"price": 57.4, "avg_price": 57.5114, "volume": 35108, "sell": 14354, "buy": 20753, "delta": 6399}, {"price": 57.6, "avg_price": 57.6964, "volume": 48891, "sell": 21744, "buy": 27146, "delta": 5402}, {"price": 57.8, "avg_price": 57.902, "volume": 30637, "sell": 12867, "buy": 17769, "delta": 4902}, {"price": 58.0, "avg_price": 58.0872, "volume": 15239, "sell": 3539, "buy": 11699, "delta": 8160}, {"price": 58.2, "avg_price": 58.3036, "volume": 4252, "sell": 954, "buy": 3297, "delta": 2343}, {"price": 58.4, "avg_price": 58.4794, "volume": 4456, "sell": 1626, "buy": 2830, "delta": 1204}, {"price": 58.6, "avg_price": 58.6103, "volume": 349, "sell": 195, "buy": 154, "delta": -41}], "volume": 204254, "buy_volume": 119526, "sell_volume": 84728, "delta": 34798, "open": 56.3, "close": 57.73, "high": 58.62, "low": 56.09, "cvd": 80508}, {"date": "2026-05-12", "buckets": [{"price": 56.4, "avg_price": 56.5274, "volume": 8619, "sell": 6236, "buy": 2382, "delta": -3854}, {"price": 56.6, "avg_price": 56.7164, "volume": 14526, "sell": 7377, "buy": 7149, "delta": -228}, {"price": 56.8, "avg_price": 56.9293, "volume": 8907, "sell": 4884, "buy": 4023, "delta": -861}, {"price": 57.0, "avg_price": 57.0859, "volume": 15992, "sell": 8824, "buy": 7167, "delta": -1657}, {"price": 57.2, "avg_price": 57.2856, "volume": 18711, "sell": 10053, "buy": 8658, "delta": -1395}, {"price": 57.4, "avg_price": 57.4863, "volume": 18859, "sell": 9629, "buy": 9230, "delta": -399}, {"price": 57.6, "avg_price": 57.7235, "volume": 28292, "sell": 13949, "buy": 14342, "delta": 393}, {"price": 57.8, "avg_price": 57.8923, "volume": 12415, "sell": 5484, "buy": 6930, "delta": 1446}, {"price": 58.0, "avg_price": 58.0892, "volume": 7954, "sell": 2931, "buy": 5023, "delta": 2092}, {"price": 58.2, "avg_price": 58.2955, "volume": 3611, "sell": 1860, "buy": 1750, "delta": -110}, {"price": 58.4, "avg_price": 58.5029, "volume": 4673, "sell": 2361, "buy": 2312, "delta": -49}, {"price": 58.6, "avg_price": 58.6604, "volume": 6753, "sell": 3077, "buy": 3675, "delta": 598}], "volume": 149312, "buy_volume": 72644, "sell_volume": 76668, "delta": -4024, "open": 57.72, "close": 57.75, "high": 58.76, "low": 56.4, "cvd": 76484}, {"date": "2026-05-13", "buckets": [{"price": 56.4, "avg_price": 56.5, "volume": 1463, "sell": 731, "buy": 731, "delta": 0}, {"price": 56.6, "avg_price": 56.7132, "volume": 3661, "sell": 1976, "buy": 1685, "delta": -291}, {"price": 56.8, "avg_price": 56.8765, "volume": 3183, "sell": 2209, "buy": 974, "delta": -1235}, {"price": 57.0, "avg_price": 57.1054, "volume": 2711, "sell": 1303, "buy": 1408, "delta": 105}, {"price": 57.2, "avg_price": 57.2789, "volume": 1891, "sell": 556, "buy": 1335, "delta": 779}, {"price": 57.4, "avg_price": 57.5138, "volume": 2804, "sell": 988, "buy": 1816, "delta": 828}, {"price": 57.6, "avg_price": 57.6995, "volume": 5413, "sell": 2621, "buy": 2791, "delta": 170}, {"price": 57.8, "avg_price": 57.8892, "volume": 8468, "sell": 4502, "buy": 3965, "delta": -537}, {"price": 58.0, "avg_price": 58.0884, "volume": 12840, "sell": 7370, "buy": 5470, "delta": -1900}, {"price": 58.2, "avg_price": 58.3105, "volume": 8996, "sell": 3935, "buy": 5061, "delta": 1126}, {"price": 58.4, "avg_price": 58.5059, "volume": 10812, "sell": 3232, "buy": 7580, "delta": 4348}, {"price": 58.6, "avg_price": 58.7056, "volume": 6644, "sell": 2509, "buy": 4134, "delta": 1625}, {"price": 58.8, "avg_price": 58.9018, "volume": 6840, "sell": 2328, "buy": 4511, "delta": 2183}, {"price": 59.0, "avg_price": 59.1119, "volume": 14958, "sell": 6768, "buy": 8189, "delta": 1421}, {"price": 59.2, "avg_price": 59.2867, "volume": 51551, "sell": 25729, "buy": 25822, "delta": 93}, {"price": 59.4, "avg_price": 59.4828, "volume": 19286, "sell": 7394, "buy": 11891, "delta": 4497}, {"price": 59.6, "avg_price": 59.7023, "volume": 3947, "sell": 1230, "buy": 2717, "delta": 1487}, {"price": 59.8, "avg_price": 59.8961, "volume": 3014, "sell": 755, "buy": 2259, "delta": 1504}], "volume": 168482, "buy_volume": 92342, "sell_volume": 76139, "delta": 16203, "open": 56.5, "close": 59.28, "high": 59.94, "low": 56.5, "cvd": 92687}, {"date": "2026-05-14", "buckets": [{"price": 59.2, "avg_price": 59.3201, "volume": 3587, "sell": 2152, "buy": 1434, "delta": -718}, {"price": 59.4, "avg_price": 59.5038, "volume": 3521, "sell": 1510, "buy": 2011, "delta": 501}, {"price": 59.6, "avg_price": 59.6868, "volume": 2913, "sell": 1579, "buy": 1334, "delta": -245}, {"price": 59.8, "avg_price": 59.9077, "volume": 4045, "sell": 1259, "buy": 2786, "delta": 1527}, {"price": 60.0, "avg_price": 60.0774, "volume": 6204, "sell": 3781, "buy": 2422, "delta": -1359}, {"price": 60.2, "avg_price": 60.2915, "volume": 6909, "sell": 3266, "buy": 3643, "delta": 377}, {"price": 60.4, "avg_price": 60.5096, "volume": 5082, "sell": 2734, "buy": 2348, "delta": -386}, {"price": 60.6, "avg_price": 60.6812, "volume": 4246, "sell": 1752, "buy": 2494, "delta": 742}, {"price": 60.8, "avg_price": 60.9117, "volume": 2757, "sell": 329, "buy": 2428, "delta": 2099}, {"price": 61.0, "avg_price": 61.1013, "volume": 13734, "sell": 6749, "buy": 6984, "delta": 235}, {"price": 61.2, "avg_price": 61.2997, "volume": 13353, "sell": 6641, "buy": 6712, "delta": 71}, {"price": 61.4, "avg_price": 61.5104, "volume": 19100, "sell": 8841, "buy": 10259, "delta": 1418}, {"price": 61.6, "avg_price": 61.7071, "volume": 19333, "sell": 9770, "buy": 9562, "delta": -208}, {"price": 61.8, "avg_price": 61.9055, "volume": 22699, "sell": 11577, "buy": 11122, "delta": -455}, {"price": 62.0, "avg_price": 62.0771, "volume": 32258, "sell": 12980, "buy": 19278, "delta": 6298}, {"price": 62.2, "avg_price": 62.2866, "volume": 19176, "sell": 8801, "buy": 10374, "delta": 1573}, {"price": 62.4, "avg_price": 62.4755, "volume": 17049, "sell": 7338, "buy": 9711, "delta": 2373}, {"price": 62.6, "avg_price": 62.6926, "volume": 13364, "sell": 5756, "buy": 7607, "delta": 1851}, {"price": 62.8, "avg_price": 62.9297, "volume": 9683, "sell": 4127, "buy": 5556, "delta": 1429}, {"price": 63.0, "avg_price": 63.0775, "volume": 7004, "sell": 2102, "buy": 4901, "delta": 2799}, {"price": 63.2, "avg_price": 63.2972, "volume": 7254, "sell": 3994, "buy": 3259, "delta": -735}, {"price": 63.4, "avg_price": 63.4616, "volume": 7420, "sell": 3558, "buy": 3862, "delta": 304}, {"price": 63.6, "avg_price": 63.6549, "volume": 1904, "sell": 718, "buy": 1186, "delta": 468}, {"price": 63.8, "avg_price": 63.82, "volume": 782, "sell": 0, "buy": 782, "delta": 782}], "volume": 243377, "buy_volume": 132059, "sell_volume": 111318, "delta": 20741, "open": 59.29, "close": 61.5, "high": 63.82, "low": 59.29, "cvd": 113428}, {"date": "2026-05-15", "buckets": [{"price": 59.2, "avg_price": 59.3525, "volume": 5753, "sell": 4895, "buy": 858, "delta": -4037}, {"price": 59.4, "avg_price": 59.4924, "volume": 10877, "sell": 5572, "buy": 5305, "delta": -267}, {"price": 59.6, "avg_price": 59.6971, "volume": 12364, "sell": 5258, "buy": 7105, "delta": 1847}, {"price": 59.8, "avg_price": 59.9224, "volume": 3939, "sell": 2221, "buy": 1718, "delta": -503}, {"price": 60.0, "avg_price": 60.0927, "volume": 5870, "sell": 2156, "buy": 3714, "delta": 1558}, {"price": 60.2, "avg_price": 60.3099, "volume": 8143, "sell": 4713, "buy": 3429, "delta": -1284}, {"price": 60.4, "avg_price": 60.5044, "volume": 24794, "sell": 13916, "buy": 10878, "delta": -3038}, {"price": 60.6, "avg_price": 60.7034, "volume": 20541, "sell": 10890, "buy": 9650, "delta": -1240}, {"price": 60.8, "avg_price": 60.908, "volume": 16421, "sell": 9840, "buy": 6580, "delta": -3260}, {"price": 61.0, "avg_price": 61.0806, "volume": 24501, "sell": 14009, "buy": 10492, "delta": -3517}, {"price": 61.2, "avg_price": 61.2733, "volume": 17864, "sell": 9098, "buy": 8765, "delta": -333}, {"price": 61.4, "avg_price": 61.4872, "volume": 13863, "sell": 7575, "buy": 6287, "delta": -1288}, {"price": 61.6, "avg_price": 61.7144, "volume": 15084, "sell": 6797, "buy": 8286, "delta": 1489}, {"price": 61.8, "avg_price": 61.9008, "volume": 9322, "sell": 3297, "buy": 6024, "delta": 2727}, {"price": 62.0, "avg_price": 62.1025, "volume": 15064, "sell": 7163, "buy": 7901, "delta": 738}, {"price": 62.2, "avg_price": 62.2848, "volume": 19461, "sell": 7346, "buy": 12114, "delta": 4768}, {"price": 62.4, "avg_price": 62.4756, "volume": 11724, "sell": 3808, "buy": 7916, "delta": 4108}, {"price": 62.6, "avg_price": 62.7103, "volume": 4048, "sell": 1740, "buy": 2308, "delta": 568}, {"price": 62.8, "avg_price": 62.9067, "volume": 4759, "sell": 1389, "buy": 3370, "delta": 1981}, {"price": 63.0, "avg_price": 63.1608, "volume": 848, "sell": 553, "buy": 295, "delta": -258}, {"price": 63.2, "avg_price": 63.2, "volume": 1135, "sell": 0, "buy": 1135, "delta": 1135}], "volume": 246375, "buy_volume": 124134, "sell_volume": 122240, "delta": 1894, "open": 61.05, "close": 61.2, "high": 63.2, "low": 59.3, "cvd": 115322}, {"date": "2026-05-18", "buckets": [{"price": 61.0, "avg_price": 61.1545, "volume": 2830, "sell": 1691, "buy": 1139, "delta": -552}, {"price": 61.2, "avg_price": 61.2657, "volume": 3000, "sell": 1344, "buy": 1656, "delta": 312}, {"price": 61.4, "avg_price": 61.4973, "volume": 3039, "sell": 1546, "buy": 1493, "delta": -53}, {"price": 61.6, "avg_price": 61.7243, "volume": 3229, "sell": 1285, "buy": 1944, "delta": 659}, {"price": 61.8, "avg_price": 61.8957, "volume": 5134, "sell": 2397, "buy": 2737, "delta": 340}, {"price": 62.0, "avg_price": 62.1008, "volume": 5458, "sell": 2699, "buy": 2759, "delta": 60}, {"price": 62.2, "avg_price": 62.297, "volume": 18939, "sell": 8549, "buy": 10389, "delta": 1840}, {"price": 62.4, "avg_price": 62.5077, "volume": 6070, "sell": 2628, "buy": 3442, "delta": 814}, {"price": 62.6, "avg_price": 62.7172, "volume": 7434, "sell": 3466, "buy": 3968, "delta": 502}, {"price": 62.8, "avg_price": 62.9001, "volume": 4788, "sell": 1970, "buy": 2818, "delta": 848}, {"price": 63.0, "avg_price": 63.1358, "volume": 2235, "sell": 1282, "buy": 953, "delta": -329}, {"price": 63.2, "avg_price": 63.2676, "volume": 4231, "sell": 1176, "buy": 3055, "delta": 1879}, {"price": 63.4, "avg_price": 63.512, "volume": 11162, "sell": 5015, "buy": 6146, "delta": 1131}, {"price": 63.6, "avg_price": 63.712, "volume": 20399, "sell": 10948, "buy": 9451, "delta": -1497}, {"price": 63.8, "avg_price": 63.914, "volume": 25709, "sell": 15111, "buy": 10597, "delta": -4514}, {"price": 64.0, "avg_price": 64.0801, "volume": 36395, "sell": 19228, "buy": 17166, "delta": -2062}, {"price": 64.2, "avg_price": 64.2814, "volume": 21033, "sell": 8606, "buy": 12427, "delta": 3821}, {"price": 64.4, "avg_price": 64.4935, "volume": 20755, "sell": 7894, "buy": 12860, "delta": 4966}, {"price": 64.6, "avg_price": 64.6568, "volume": 4087, "sell": 1923, "buy": 2164, "delta": 241}, {"price": 64.8, "avg_price": 64.9027, "volume": 6058, "sell": 2590, "buy": 3468, "delta": 878}, {"price": 65.0, "avg_price": 65.0873, "volume": 9345, "sell": 3873, "buy": 5471, "delta": 1598}, {"price": 65.2, "avg_price": 65.2887, "volume": 8052, "sell": 3209, "buy": 4842, "delta": 1633}, {"price": 65.4, "avg_price": 65.5205, "volume": 5773, "sell": 3127, "buy": 2646, "delta": -481}, {"price": 65.6, "avg_price": 65.7314, "volume": 4364, "sell": 2350, "buy": 2014, "delta": -336}, {"price": 65.8, "avg_price": 65.9236, "volume": 2956, "sell": 776, "buy": 2180, "delta": 1404}, {"price": 66.0, "avg_price": 66.02, "volume": 598, "sell": 0, "buy": 598, "delta": 598}], "volume": 243073, "buy_volume": 128386, "sell_volume": 114686, "delta": 13700, "open": 62.33, "close": 64.03, "high": 66.02, "low": 61.12, "cvd": 129022}, {"date": "2026-05-19", "buckets": [{"price": 62.4, "avg_price": 62.51, "volume": 867, "sell": 556, "buy": 311, "delta": -245}, {"price": 62.6, "avg_price": 62.6798, "volume": 2903, "sell": 874, "buy": 2029, "delta": 1155}, {"price": 62.8, "avg_price": 62.8972, "volume": 1792, "sell": 1241, "buy": 551, "delta": -690}, {"price": 63.0, "avg_price": 63.0588, "volume": 894, "sell": 472, "buy": 422, "delta": -50}, {"price": 63.2, "avg_price": 63.3064, "volume": 875, "sell": 495, "buy": 380, "delta": -115}, {"price": 63.4, "avg_price": 63.4959, "volume": 3082, "sell": 1132, "buy": 1950, "delta": 818}, {"price": 63.6, "avg_price": 63.7113, "volume": 1179, "sell": 557, "buy": 622, "delta": 65}, {"price": 63.8, "avg_price": 63.9183, "volume": 876, "sell": 182, "buy": 694, "delta": 512}, {"price": 64.0, "avg_price": 64.0152, "volume": 4205, "sell": 1668, "buy": 2536, "delta": 868}, {"price": 64.2, "avg_price": 64.2968, "volume": 817, "sell": 0, "buy": 817, "delta": 817}, {"price": 64.6, "avg_price": 64.6671, "volume": 575, "sell": 206, "buy": 369, "delta": 163}, {"price": 65.0, "avg_price": 65.103, "volume": 2557, "sell": 1236, "buy": 1321, "delta": 85}, {"price": 65.2, "avg_price": 65.3373, "volume": 1888, "sell": 473, "buy": 1415, "delta": 942}, {"price": 65.4, "avg_price": 65.5404, "volume": 6554, "sell": 3329, "buy": 3225, "delta": -104}, {"price": 65.6, "avg_price": 65.7166, "volume": 10942, "sell": 5633, "buy": 5308, "delta": -325}, {"price": 65.8, "avg_price": 65.9146, "volume": 12896, "sell": 5469, "buy": 7426, "delta": 1957}, {"price": 66.0, "avg_price": 66.0716, "volume": 12099, "sell": 6051, "buy": 6048, "delta": -3}, {"price": 66.2, "avg_price": 66.2976, "volume": 21145, "sell": 11540, "buy": 9605, "delta": -1935}, {"price": 66.4, "avg_price": 66.5028, "volume": 14813, "sell": 6154, "buy": 8658, "delta": 2504}, {"price": 66.6, "avg_price": 66.733, "volume": 11788, "sell": 6826, "buy": 4961, "delta": -1865}, {"price": 66.8, "avg_price": 66.9056, "volume": 15045, "sell": 7044, "buy": 8001, "delta": 957}, {"price": 67.0, "avg_price": 67.0909, "volume": 13437, "sell": 4684, "buy": 8753, "delta": 4069}, {"price": 67.2, "avg_price": 67.2885, "volume": 21529, "sell": 8388, "buy": 13141, "delta": 4753}, {"price": 67.4, "avg_price": 67.4742, "volume": 10083, "sell": 3061, "buy": 7021, "delta": 3960}, {"price": 67.6, "avg_price": 67.7176, "volume": 11983, "sell": 4842, "buy": 7140, "delta": 2298}, {"price": 67.8, "avg_price": 67.8923, "volume": 6155, "sell": 1926, "buy": 4228, "delta": 2302}, {"price": 68.0, "avg_price": 68.0629, "volume": 6198, "sell": 1927, "buy": 4270, "delta": 2343}, {"price": 68.2, "avg_price": 68.2761, "volume": 4303, "sell": 999, "buy": 3304, "delta": 2305}, {"price": 68.4, "avg_price": 68.4941, "volume": 8405, "sell": 3697, "buy": 4707, "delta": 1010}, {"price": 68.6, "avg_price": 68.7035, "volume": 7518, "sell": 3572, "buy": 3946, "delta": 374}, {"price": 68.8, "avg_price": 68.907, "volume": 12111, "sell": 5706, "buy": 6405, "delta": 699}, {"price": 69.0, "avg_price": 69.0656, "volume": 19449, "sell": 9035, "buy": 10413, "delta": 1378}, {"price": 69.2, "avg_price": 69.2738, "volume": 29898, "sell": 14932, "buy": 14966, "delta": 34}, {"price": 69.4, "avg_price": 69.4907, "volume": 12314, "sell": 4617, "buy": 7697, "delta": 3080}, {"price": 69.6, "avg_price": 69.7304, "volume": 7780, "sell": 3603, "buy": 4177, "delta": 574}, {"price": 69.8, "avg_price": 69.92, "volume": 221, "sell": 0, "buy": 221, "delta": 221}], "volume": 299176, "buy_volume": 167043, "sell_volume": 132132, "delta": 34911, "open": 64.0, "close": 69.76, "high": 69.92, "low": 62.51, "cvd": 163933}, {"date": "2026-05-20", "buckets": [{"price": 68.0, "avg_price": 68.18, "volume": 318, "sell": 210, "buy": 108, "delta": -102}, {"price": 68.2, "avg_price": 68.3255, "volume": 8448, "sell": 5702, "buy": 2745, "delta": -2957}, {"price": 68.4, "avg_price": 68.4989, "volume": 17633, "sell": 9409, "buy": 8224, "delta": -1185}, {"price": 68.6, "avg_price": 68.7162, "volume": 24430, "sell": 13565, "buy": 10865, "delta": -2700}, {"price": 68.8, "avg_price": 68.8892, "volume": 29551, "sell": 14769, "buy": 14781, "delta": 12}, {"price": 69.0, "avg_price": 69.0649, "volume": 19646, "sell": 7179, "buy": 12466, "delta": 5287}, {"price": 69.2, "avg_price": 69.3063, "volume": 8095, "sell": 3770, "buy": 4325, "delta": 555}, {"price": 69.4, "avg_price": 69.5041, "volume": 15920, "sell": 6948, "buy": 8971, "delta": 2023}, {"price": 69.6, "avg_price": 69.6936, "volume": 18211, "sell": 7732, "buy": 10479, "delta": 2747}, {"price": 69.8, "avg_price": 69.92, "volume": 19467, "sell": 11303, "buy": 8163, "delta": -3140}, {"price": 70.0, "avg_price": 70.0771, "volume": 26745, "sell": 13201, "buy": 13544, "delta": 343}, {"price": 70.2, "avg_price": 70.3001, "volume": 18501, "sell": 8699, "buy": 9802, "delta": 1103}, {"price": 70.4, "avg_price": 70.4974, "volume": 15563, "sell": 6799, "buy": 8763, "delta": 1964}, {"price": 70.6, "avg_price": 70.7015, "volume": 7347, "sell": 3368, "buy": 3979, "delta": 611}, {"price": 70.8, "avg_price": 70.9267, "volume": 22674, "sell": 10165, "buy": 12508, "delta": 2343}, {"price": 71.0, "avg_price": 71.0743, "volume": 23840, "sell": 9571, "buy": 14269, "delta": 4698}, {"price": 71.2, "avg_price": 71.2905, "volume": 18270, "sell": 7802, "buy": 10468, "delta": 2666}, {"price": 71.4, "avg_price": 71.5091, "volume": 18373, "sell": 10550, "buy": 7823, "delta": -2727}, {"price": 71.6, "avg_price": 71.6834, "volume": 11023, "sell": 4558, "buy": 6465, "delta": 1907}, {"price": 71.8, "avg_price": 71.8846, "volume": 2909, "sell": 499, "buy": 2410, "delta": 1911}, {"price": 72.0, "avg_price": 72.0, "volume": 324, "sell": 0, "buy": 324, "delta": 324}], "volume": 327288, "buy_volume": 171485, "sell_volume": 155802, "delta": 15683, "open": 68.5, "close": 71.0, "high": 72.0, "low": 68.18, "cvd": 179616}, {"date": "2026-05-21", "buckets": [{"price": 66.4, "avg_price": 66.5873, "volume": 1347, "sell": 590, "buy": 757, "delta": 167}, {"price": 66.6, "avg_price": 66.7107, "volume": 4573, "sell": 2394, "buy": 2178, "delta": -216}, {"price": 66.8, "avg_price": 66.8966, "volume": 6263, "sell": 2743, "buy": 3520, "delta": 777}, {"price": 67.0, "avg_price": 67.0709, "volume": 6661, "sell": 3948, "buy": 2713, "delta": -1235}, {"price": 67.2, "avg_price": 67.2802, "volume": 11271, "sell": 4709, "buy": 6561, "delta": 1852}, {"price": 67.4, "avg_price": 67.5172, "volume": 6270, "sell": 4023, "buy": 2247, "delta": -1776}, {"price": 67.6, "avg_price": 67.7382, "volume": 7092, "sell": 4383, "buy": 2709, "delta": -1674}, {"price": 67.8, "avg_price": 67.8893, "volume": 9441, "sell": 4603, "buy": 4838, "delta": 235}, {"price": 68.0, "avg_price": 68.0503, "volume": 5887, "sell": 3244, "buy": 2642, "delta": -602}, {"price": 68.2, "avg_price": 68.2807, "volume": 4368, "sell": 2043, "buy": 2324, "delta": 281}, {"price": 68.4, "avg_price": 68.5008, "volume": 7057, "sell": 4366, "buy": 2690, "delta": -1676}, {"price": 68.6, "avg_price": 68.7622, "volume": 2471, "sell": 1678, "buy": 793, "delta": -885}, {"price": 68.8, "avg_price": 68.8958, "volume": 10847, "sell": 6100, "buy": 4746, "delta": -1354}, {"price": 69.0, "avg_price": 69.0869, "volume": 15394, "sell": 7179, "buy": 8215, "delta": 1036}, {"price": 69.2, "avg_price": 69.298, "volume": 24802, "sell": 12438, "buy": 12364, "delta": -74}, {"price": 69.4, "avg_price": 69.4818, "volume": 10852, "sell": 5662, "buy": 5190, "delta": -472}, {"price": 69.6, "avg_price": 69.7093, "volume": 8957, "sell": 4616, "buy": 4340, "delta": -276}, {"price": 69.8, "avg_price": 69.9042, "volume": 12429, "sell": 5671, "buy": 6757, "delta": 1086}, {"price": 70.0, "avg_price": 70.0797, "volume": 17048, "sell": 8260, "buy": 8787, "delta": 527}, {"price": 70.2, "avg_price": 70.3134, "volume": 17404, "sell": 9606, "buy": 7797, "delta": -1809}, {"price": 70.4, "avg_price": 70.4977, "volume": 15404, "sell": 7069, "buy": 8335, "delta": 1266}, {"price": 70.6, "avg_price": 70.7191, "volume": 15055, "sell": 9062, "buy": 5993, "delta": -3069}, {"price": 70.8, "avg_price": 70.9054, "volume": 11303, "sell": 4492, "buy": 6810, "delta": 2318}, {"price": 71.0, "avg_price": 71.079, "volume": 19431, "sell": 9601, "buy": 9830, "delta": 229}, {"price": 71.2, "avg_price": 71.2766, "volume": 13366, "sell": 7342, "buy": 6024, "delta": -1318}, {"price": 71.4, "avg_price": 71.5019, "volume": 14271, "sell": 5477, "buy": 8793, "delta": 3316}, {"price": 71.6, "avg_price": 71.7277, "volume": 3713, "sell": 1534, "buy": 2179, "delta": 645}, {"price": 71.8, "avg_price": 71.9094, "volume": 5326, "sell": 2697, "buy": 2628, "delta": -69}, {"price": 72.0, "avg_price": 72.0904, "volume": 8304, "sell": 3436, "buy": 4867, "delta": 1431}, {"price": 72.2, "avg_price": 72.3075, "volume": 1620, "sell": 919, "buy": 701, "delta": -218}, {"price": 72.4, "avg_price": 72.5173, "volume": 6739, "sell": 2568, "buy": 4171, "delta": 1603}, {"price": 72.6, "avg_price": 72.6559, "volume": 1041, "sell": 215, "buy": 826, "delta": 611}], "volume": 306007, "buy_volume": 153332, "sell_volume": 152675, "delta": 657, "open": 71.01, "close": 67.0, "high": 72.69, "low": 66.56, "cvd": 180273}, {"date": "2026-05-22", "buckets": [{"price": 66.6, "avg_price": 66.7338, "volume": 5460, "sell": 3806, "buy": 1654, "delta": -2152}, {"price": 66.8, "avg_price": 66.9173, "volume": 18807, "sell": 11859, "buy": 6948, "delta": -4911}, {"price": 67.0, "avg_price": 67.1103, "volume": 32302, "sell": 16320, "buy": 15981, "delta": -339}, {"price": 67.2, "avg_price": 67.283, "volume": 37370, "sell": 16503, "buy": 20867, "delta": 4364}, {"price": 67.4, "avg_price": 67.5114, "volume": 38974, "sell": 20603, "buy": 18370, "delta": -2233}, {"price": 67.6, "avg_price": 67.71, "volume": 32322, "sell": 14328, "buy": 17994, "delta": 3666}, {"price": 67.8, "avg_price": 67.9038, "volume": 32493, "sell": 14657, "buy": 17836, "delta": 3179}, {"price": 68.0, "avg_price": 68.0597, "volume": 16416, "sell": 5466, "buy": 10949, "delta": 5483}, {"price": 68.2, "avg_price": 68.246, "volume": 373, "sell": 0, "buy": 373, "delta": 373}], "volume": 214517, "buy_volume": 110973, "sell_volume": 103543, "delta": 7430, "open": 67.91, "close": 67.19, "high": 68.3, "low": 66.66, "cvd": 187703}]};
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statsTable = document.getElementById('statsTable');
+const chartArea = document.getElementById('chart-area');
+const statsWrap = document.getElementById('stats');
+const chartOverlay = document.getElementById('chart-overlay');
+const crosshairLine = document.getElementById('crosshair-line');
+const crosshairPrice = document.getElementById('crosshair-price');
+const barTooltip = document.getElementById('bar-tooltip');
+
+const C = {
+  bg: '#0d0d0d', grid: '#1e222d', axis: '#444', text: '#787b86', textBright: '#d1d4dc',
+  buyStrong: '#ef232a', sellStrong: '#14b143',
+  barBuy: '#ef232a', barSell: '#14b143',
+};
+
+const PRICE_AXIS_W = 58;
+const MIN_COL_W = 72;
+const MAX_COL_W = 320;
+const LABEL_W = 52;
+let syncScroll = false;
+
+const view = {
+  startPct: Math.max(0, 100 - Math.min(100, Math.round(1000 / Math.max(DATA.days.length, 1)))),
+  endPct: 100,
+  priceMin: DATA.price_min,
+  priceMax: DATA.price_max,
+  priceAutoFit: true,
+};
+
+let dzChart = null;
+
+const drawState = {
+  hitBars: [],
+  top: 0,
+  bottom: 0,
+  right: 0,
+  canvasW: 0,
+  h: 0,
+  colW: 0,
+  halfW: 0,
+};
+let lastMouseEvent = null;
+
+function yToPrice(y) {
+  return mapVal(y, drawState.bottom, drawState.top, view.priceMin, view.priceMax);
+}
+
+function getMousePos(e) {
+  const rect = chartArea.getBoundingClientRect();
+  return {
+    x: e.clientX - rect.left + chartArea.scrollLeft,
+    y: e.clientY - rect.top,
+  };
+}
+
+function findBarHit(mx, my) {
+  for (let i = drawState.hitBars.length - 1; i >= 0; i--) {
+    const hit = drawState.hitBars[i];
+    if (mx >= hit.x1 && mx <= hit.x2 && my >= hit.y1 && my <= hit.y2) return hit;
+  }
+  return null;
+}
+
+function hideCrosshair() {
+  crosshairLine.style.display = 'none';
+  crosshairPrice.style.display = 'none';
+}
+
+function showCrosshair(y, price) {
+  const yClamped = Math.max(drawState.top, Math.min(drawState.bottom, y));
+  crosshairLine.style.display = 'block';
+  crosshairLine.style.left = LABEL_W + 'px';
+  crosshairLine.style.width = Math.max(0, drawState.right - LABEL_W) + 'px';
+  crosshairLine.style.top = yClamped + 'px';
+  crosshairPrice.style.display = 'block';
+  crosshairPrice.style.left = (drawState.right + 4) + 'px';
+  crosshairPrice.style.top = (yClamped - 8) + 'px';
+  crosshairPrice.textContent = price.toFixed(2);
+}
+
+function hideBarTooltip() {
+  barTooltip.style.display = 'none';
+}
+
+function showBarTooltip(hit, e) {
+  const b = hit.bucket;
+  const vol = b.volume != null ? b.volume : (b.buy + b.sell);
+  const avg = b.avg_price != null ? b.avg_price : b.price;
+  barTooltip.innerHTML =
+    `<div class="tt-date">${hit.day.date}</div>` +
+    `<div>价位: <b>${b.price.toFixed(2)}</b></div>` +
+    `<div>成交量: <b>${fmtVol(vol)}</b> (${vol})</div>` +
+    `<div class="tt-buy">主买(Ask): <b>${fmtVol(b.buy)}</b> (${b.buy})</div>` +
+    `<div class="tt-sell">主卖(Bid): <b>${fmtVol(b.sell)}</b> (${b.sell})</div>` +
+    `<div>均价(VWAP): <b>${avg.toFixed(2)}</b></div>`;
+  barTooltip.style.display = 'block';
+  const pad = 14;
+  let left = e.clientX + pad;
+  let top = e.clientY + pad;
+  barTooltip.style.left = left + 'px';
+  barTooltip.style.top = top + 'px';
+  const tr = barTooltip.getBoundingClientRect();
+  if (tr.right > window.innerWidth - 8) left = e.clientX - tr.width - pad;
+  if (tr.bottom > window.innerHeight - 8) top = e.clientY - tr.height - pad;
+  barTooltip.style.left = Math.max(8, left) + 'px';
+  barTooltip.style.top = Math.max(8, top) + 'px';
+}
+
+function updateInteraction(e) {
+  if (!e || drawState.bottom <= drawState.top) {
+    hideCrosshair();
+    hideBarTooltip();
+    canvas.style.cursor = 'default';
+    return;
+  }
+  const { x: mx, y: my } = getMousePos(e);
+  const inPlot = mx >= LABEL_W && mx <= drawState.right && my >= drawState.top && my <= drawState.bottom;
+  if (!inPlot) {
+    hideCrosshair();
+    hideBarTooltip();
+    canvas.style.cursor = 'default';
+    return;
+  }
+  const hit = findBarHit(mx, my);
+  if (hit) {
+    hideCrosshair();
+    showBarTooltip(hit, e);
+    canvas.style.cursor = 'pointer';
+  } else {
+    hideBarTooltip();
+    showCrosshair(my, yToPrice(my));
+    canvas.style.cursor = 'crosshair';
+  }
+}
+
+function onChartMouseMove(e) {
+  lastMouseEvent = e;
+  updateInteraction(e);
+}
+
+function onChartMouseLeave() {
+  lastMouseEvent = null;
+  hideCrosshair();
+  hideBarTooltip();
+  canvas.style.cursor = 'default';
+}
+
+function mapVal(v, inMin, inMax, outMin, outMax) {
+  if (inMax === inMin) return (outMin + outMax) / 2;
+  return outMin + (outMax - outMin) * (v - inMin) / (inMax - inMin);
+}
+
+function fmtVol(v) {
+  if (v >= 100000000) return (v / 100000000).toFixed(1) + '亿';
+  if (v >= 10000) return (v / 10000).toFixed(1) + '万';
+  if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
+  return String(v);
+}
+
+function barColors(sell, buy) {
+  // 左绿=主卖，右红=主买；不区分强弱，固定两色
+  return { sellBar: C.barSell, buyBar: C.barBuy, sellText: '#fff', buyText: '#fff' };
+}
+
+function drawVolLabel(text, cx, y, side, barLen, color, fontSize, barH) {
+  if (!text || text === '0') return;
+  const fs = Math.max(6, Math.min(fontSize, barH + 3));
+  ctx.font = fs + 'px monospace';
+  ctx.fillStyle = color;
+  const tw = ctx.measureText(text).width;
+  const ty = y + Math.max(2, Math.min(4, barH * 0.45 + 1));
+  if (side === 'sell') {
+    if (barLen > tw + 4) {
+      ctx.textAlign = 'right';
+      ctx.fillText(text, cx - 2, ty);
+    } else {
+      ctx.textAlign = 'right';
+      ctx.fillText(text, cx - barLen - 2, ty);
+    }
+  } else {
+    if (barLen > tw + 4) {
+      ctx.textAlign = 'left';
+      ctx.fillText(text, cx + 2, ty);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.fillText(text, cx + barLen + 2, ty);
+    }
+  }
+}
+
+function calcDaysPriceRange(days) {
+  if (!days.length) return { min: DATA.price_min, max: DATA.price_max };
+  let pMin = Infinity;
+  let pMax = -Infinity;
+  for (const d of days) {
+    for (const b of (d.buckets || [])) {
+      if (b.price < pMin) pMin = b.price;
+      if (b.price > pMax) pMax = b.price;
+    }
+    if (d.low != null && isFinite(d.low)) pMin = Math.min(pMin, d.low);
+    if (d.high != null && isFinite(d.high)) pMax = Math.max(pMax, d.high);
+  }
+  if (!isFinite(pMin) || !isFinite(pMax)) {
+    return { min: DATA.price_min, max: DATA.price_max };
+  }
+  const step = DATA.price_step;
+  pMin = Math.floor(pMin / step) * step - step * 0.5;
+  pMax = Math.ceil(pMax / step) * step + step * 0.5;
+  pMin = Math.max(DATA.price_min, pMin);
+  pMax = Math.min(DATA.price_max, pMax);
+  if (pMax - pMin < step) pMax = Math.min(DATA.price_max, pMin + step);
+  return { min: pMin, max: pMax };
+}
+
+function fitPriceToVisibleDays() {
+  if (!view.priceAutoFit) return;
+  const { days } = visibleRange();
+  const range = calcDaysPriceRange(days);
+  view.priceMin = range.min;
+  view.priceMax = range.max;
+}
+
+function visibleRange() {
+  const n = DATA.days.length;
+  if (!n) return { startIdx: 0, endIdx: -1, days: [], count: 0 };
+  let startIdx = Math.floor(view.startPct / 100 * n);
+  let endIdx = Math.ceil(view.endPct / 100 * n) - 1;
+  startIdx = Math.max(0, Math.min(n - 1, startIdx));
+  endIdx = Math.max(startIdx, Math.min(n - 1, endIdx));
+  const days = DATA.days.slice(startIdx, endIdx + 1);
+  return { startIdx, endIdx, days, count: days.length };
+}
+
+function calcColW(visibleCount, vpW) {
+  if (visibleCount <= 0) return MIN_COL_W;
+  if (visibleCount === 1) return Math.min(MAX_COL_W, vpW);
+  // dataZoom 范围越小（可见天数越少），单列越宽
+  return Math.min(MAX_COL_W, Math.max(MIN_COL_W, vpW / visibleCount));
+}
+
+function getLayout() {
+  const range = visibleRange();
+  const vpW = Math.max(120, chartArea.clientWidth - PRICE_AXIS_W - LABEL_W);
+  const colW = calcColW(range.count, vpW);
+  const contentW = range.count * colW;
+  const padLeft = LABEL_W;
+  return { ...range, colW, vpW, contentW, padLeft, canvasW: Math.max(chartArea.clientWidth, contentW + LABEL_W + PRICE_AXIS_W) };
+}
+
+function clampPriceView() {
+  view.priceMin = Math.max(DATA.price_min, Math.min(view.priceMax - 0.01, view.priceMin));
+  view.priceMax = Math.min(DATA.price_max, Math.max(view.priceMin + 0.01, view.priceMax));
+}
+
+function zoomPrice(factor) {
+  view.priceAutoFit = false;
+  const mid = (view.priceMin + view.priceMax) / 2;
+  const half = (view.priceMax - view.priceMin) / 2 * factor;
+  view.priceMin = Math.max(DATA.price_min, mid - half);
+  view.priceMax = Math.min(DATA.price_max, mid + half);
+  if (view.priceMax - view.priceMin < 0.02) {
+    view.priceMin = DATA.price_min;
+    view.priceMax = DATA.price_max;
+  }
+  draw();
+}
+
+function setDataZoom(start, end, syncChart) {
+  view.startPct = Math.max(0, Math.min(100, start));
+  view.endPct = Math.max(view.startPct + 1, Math.min(100, end));
+  if (syncChart && dzChart) {
+    dzChart.dispatchAction({ type: 'dataZoom', start: view.startPct, end: view.endPct });
+  }
+  fitPriceToVisibleDays();
+  draw();
+  renderStats();
+}
+
+function draw() {
+  const layout = getLayout();
+  const { days, colW, padLeft, canvasW, startIdx, endIdx } = layout;
+  const dpr = window.devicePixelRatio || 1;
+  const h = chartArea.clientHeight;
+  canvas.width = canvasW * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = canvasW + 'px';
+  canvas.style.height = h + 'px';
+  chartOverlay.style.width = canvasW + 'px';
+  chartOverlay.style.height = h + 'px';
+  drawState.hitBars = [];
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, canvasW, h);
+  if (!days.length) {
+    hideCrosshair();
+    hideBarTooltip();
+    return;
+  }
+
+  fitPriceToVisibleDays();
+
+  const top = 16, bottom = h - 24;
+  const chartH = bottom - top;
+  const pMin = view.priceMin, pMax = view.priceMax;
+  const right = canvasW - PRICE_AXIS_W;
+  const halfW = colW * 0.46;
+  const priceSpan = Math.max(pMax - pMin, DATA.price_step);
+  const totalPriceLevels = Math.max(1, Math.round(priceSpan / DATA.price_step));
+  let barH = (chartH / totalPriceLevels) * 0.92;
+  barH = Math.max(2, barH);
+  const fontPx = Math.max(6, Math.min(11, Math.round(Math.min(colW / 12, barH + 3))));
+  drawState.top = top;
+  drawState.bottom = bottom;
+  drawState.right = right;
+  drawState.canvasW = canvasW;
+  drawState.h = h;
+  drawState.colW = colW;
+  drawState.halfW = halfW;
+
+  ctx.strokeStyle = C.grid;
+  ctx.lineWidth = 1;
+  const gridStep = DATA.price_step;
+  const gridStart = Math.floor(pMin / gridStep) * gridStep;
+  const gridCount = Math.max(1, Math.round(priceSpan / gridStep));
+  const labelEvery = Math.max(1, Math.ceil(gridCount / 24));
+  let gridIdx = 0;
+  for (let p = gridStart; p <= pMax + gridStep * 0.001; p = Math.round((p + gridStep) * 10000) / 10000) {
+    const y = mapVal(p, pMin, pMax, bottom, top);
+    if (y < top - 1 || y > bottom + 1) { gridIdx++; continue; }
+    ctx.strokeStyle = gridIdx % labelEvery === 0 ? C.grid : '#181c24';
+    ctx.beginPath(); ctx.moveTo(LABEL_W, y); ctx.lineTo(right, y); ctx.stroke();
+    if (gridIdx % labelEvery === 0) {
+      ctx.fillStyle = C.text; ctx.font = '10px monospace'; ctx.textAlign = 'left';
+      ctx.fillText(p.toFixed(2), right + 6, y + 3);
+    }
+    gridIdx++;
+  }
+  ctx.strokeStyle = C.grid;
+
+  days.forEach((day, vi) => {
+    const cx = padLeft + vi * colW + colW / 2;
+    ctx.strokeStyle = C.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx, top); ctx.lineTo(cx, bottom); ctx.stroke();
+
+  ctx.fillStyle = day.close >= day.open ? C.buyStrong : C.sellStrong;
+    ctx.font = Math.max(9, fontPx - 1) + 'px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(day.date.slice(5), cx, bottom + 12);
+    ctx.fillStyle = C.text;
+    ctx.font = Math.max(8, fontPx - 2) + 'px monospace';
+    ctx.fillText(fmtVol(day.volume), cx, bottom + 24);
+
+    if (!day.buckets.length) return;
+    const maxVol = Math.max(...day.buckets.flatMap(b => [b.sell, b.buy]), 1);
+
+    day.buckets.forEach(b => {
+      const y = mapVal(b.price, pMin, pMax, bottom, top);
+      if (y < top - barH || y > bottom + barH) return;
+      const sty = barColors(b.sell, b.buy);
+      const sellLen = (b.sell / maxVol) * halfW;
+      const buyLen = (b.buy / maxVol) * halfW;
+      if (sellLen > 0) { ctx.fillStyle = sty.sellBar; ctx.fillRect(cx - sellLen, y - barH/2, sellLen, barH); }
+      if (buyLen > 0) { ctx.fillStyle = sty.buyBar; ctx.fillRect(cx, y - barH/2, buyLen, barH); }
+      drawState.hitBars.push({
+        x1: cx - halfW,
+        x2: cx + halfW,
+        y1: y - barH / 2,
+        y2: y + barH / 2,
+        day,
+        bucket: b,
+      });
+      if (b.sell > 0) drawVolLabel(fmtVol(b.sell), cx, y, 'sell', sellLen, sty.sellText, fontPx, barH);
+      if (b.buy > 0) drawVolLabel(fmtVol(b.buy), cx, y, 'buy', buyLen, sty.buyText, fontPx, barH);
+    });
+  });
+
+  ctx.fillStyle = C.textBright; ctx.font = '12px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(`${DATA.stock}  Footprint  ${startIdx + 1}-${endIdx + 1}/${DATA.days.length}  列宽${Math.round(colW)}px`, LABEL_W, 16);
+  if (lastMouseEvent) updateInteraction(lastMouseEvent);
+}
+
+function renderStats() {
+  const { days, colW, padLeft, canvasW, startIdx, endIdx } = getLayout();
+  const inner = document.getElementById('stats-inner');
+  inner.style.width = canvasW + 'px';
+
+  const rows = [
+    ['指标', ...days.map(d => d.date.slice(5))],
+    ['Volume', ...days.map(d => d.volume)],
+    ['Delta', ...days.map(d => d.delta)],
+    ['CVD', ...days.map(d => d.cvd)],
+  ];
+  statsTable.innerHTML = rows.map((row, ri) =>
+    '<tr>' + row.map((cell, ci) => {
+      const w = ci === 0 ? LABEL_W : colW;
+      const style = `width:${w}px;min-width:${w}px;max-width:${w}px`;
+      if (ci === 0) return `<th class="label">${cell}</th>`;
+      if (ri === 0) return `<th style="${style}">${cell}</th>`;
+      if ((ri === 2 || ri === 3) && typeof cell === 'number') {
+        const cls = cell >= 0 ? 'pos' : 'neg';
+        return `<td style="${style}" class="${cls}">${cell}</td>`;
+      }
+      return `<td style="${style}">${cell}</td>`;
+    }).join('') + '</tr>'
+  ).join('');
+
+  // 表格列与 footprint 列对齐（左侧留白 + 居中偏移一致）
+  statsWrap.scrollLeft = chartArea.scrollLeft;
+}
+
+function syncChartScroll(fromStats) {
+  if (syncScroll) return;
+  syncScroll = true;
+  if (fromStats) chartArea.scrollLeft = statsWrap.scrollLeft;
+  else statsWrap.scrollLeft = chartArea.scrollLeft;
+  syncScroll = false;
+}
+
+function initDataZoom() {
+  const dates = DATA.days.map(d => d.date.slice(5));
+  const vols = DATA.days.map(d => d.volume);
+  dzChart = echarts.init(document.getElementById('datazoom-chart'));
+  const axisStyle = { color: '#787b86', fontSize: 10 };
+  dzChart.setOption({
+    backgroundColor: '#131722',
+    animation: false,
+    grid: { left: LABEL_W, right: PRICE_AXIS_W, top: 6, bottom: 26, height: 10 },
+    xAxis: {
+      type: 'category', data: dates, boundaryGap: true,
+      axisLine: { lineStyle: { color: '#2a2e39' } },
+      axisLabel: axisStyle, axisTick: { show: false },
+    },
+    yAxis: { show: false },
+    series: [{
+      type: 'bar', data: vols, barMaxWidth: 8,
+      itemStyle: { color: 'rgba(120,123,134,0.35)' },
+    }],
+    dataZoom: [
+      { type: 'inside', xAxisIndex: 0, start: view.startPct, end: view.endPct, zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false },
+      { type: 'slider', xAxisIndex: 0, start: view.startPct, end: view.endPct, bottom: 2, height: 18,
+         textStyle: { color: '#8b949e' }, borderColor: '#30363d',
+         fillerColor: 'rgba(239,35,42,0.12)', handleStyle: { color: '#ef232a' },
+         dataBackground: { lineStyle: { color: '#444' }, areaStyle: { color: 'rgba(120,123,134,0.15)' } },
+      },
+    ],
+  });
+  dzChart.on('datazoom', () => {
+    const opt = dzChart.getOption();
+    const dz = opt.dataZoom[0];
+    view.startPct = dz.start;
+    view.endPct = dz.end;
+    fitPriceToVisibleDays();
+    draw();
+    renderStats();
+    chartArea.scrollLeft = 0;
+    statsWrap.scrollLeft = 0;
+  });
+}
+
+chartArea.addEventListener('scroll', () => {
+  syncChartScroll(false);
+  if (lastMouseEvent) updateInteraction(lastMouseEvent);
+});
+statsWrap.addEventListener('scroll', () => syncChartScroll(true));
+chartArea.addEventListener('mousemove', onChartMouseMove);
+chartArea.addEventListener('mouseleave', onChartMouseLeave);
+
+chartArea.addEventListener('wheel', e => {
+  if (e.shiftKey) { e.preventDefault(); zoomPrice(e.deltaY > 0 ? 1.12 : 0.88); }
+}, { passive: false });
+
+document.getElementById('btnLatest').onclick = () => {
+  const span = Math.max(5, Math.min(30, Math.round(DATA.days.length * 0.35)));
+  const start = Math.max(0, 100 - span / DATA.days.length * 100);
+  setDataZoom(start, 100, true);
+};
+document.getElementById('btnReset').onclick = () => {
+  view.priceAutoFit = true;
+  setDataZoom(0, 100, true);
+};
+
+initDataZoom();
+renderStats();
+draw();
+window.addEventListener('resize', () => { dzChart && dzChart.resize(); draw(); renderStats(); });
+</script>
+</body>
+</html>
