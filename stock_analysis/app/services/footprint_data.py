@@ -112,15 +112,54 @@ def _split_volume(side: str, volume: float) -> tuple[float, float]:
     return half, half
 
 
+INTRADAY_BAR_MINUTES = 5
+
+
+def build_intraday_5m_bars(day_df: pd.DataFrame) -> list[dict]:
+    """将单日分笔按 5 分钟切分；价位按成交价（分）聚合，不用日线步长。"""
+    if day_df.empty:
+        return []
+
+    day_df = day_df.copy()
+    day_df["bar_time"] = day_df["datetime"].dt.floor(f"{INTRADAY_BAR_MINUTES}min")
+    trade_date = str(day_df["date"].iloc[0])
+    bars: list[dict] = []
+
+    for bar_time, grp in day_df.groupby("bar_time", sort=True):
+        fp = build_footprint_raw_price(grp)
+        if not fp["buckets"]:
+            continue
+        fp["date"] = trade_date
+        fp["label"] = pd.Timestamp(bar_time).strftime("%H:%M")
+        bars.append(fp)
+
+    cvd = 0
+    for bar in bars:
+        cvd += bar["delta"]
+        bar["cvd"] = cvd
+    return bars
+
+
+def build_footprint_raw_price(day_df: pd.DataFrame) -> dict:
+    """按实际成交价（保留 2 位小数）聚合，供 5 分钟足迹使用。"""
+    day_df = day_df.copy()
+    day_df["price_bucket"] = day_df["price"].round(2)
+    return _build_footprint_buckets(day_df, "price_bucket")
+
+
 def build_day_footprint(day_df: pd.DataFrame, price_step: float) -> dict:
-    """构建单日按价位聚合的 Bid/Ask 分布。"""
+    """构建单日按价位步长聚合的 Bid/Ask 分布。"""
     day_df = day_df.copy()
     day_df["price_bucket"] = (
         np.floor(day_df["price"] / price_step) * price_step
     ).round(4)
+    return _build_footprint_buckets(day_df, "price_bucket")
 
+
+def _build_footprint_buckets(day_df: pd.DataFrame, bucket_col: str) -> dict:
+    """按指定价位列聚合买卖量。"""
     buckets: list[dict] = []
-    for price, bgrp in day_df.groupby("price_bucket", sort=True):
+    for price, bgrp in day_df.groupby(bucket_col, sort=True):
         buy_vol = 0.0
         sell_vol = 0.0
         vol_sum = 0.0
@@ -188,6 +227,10 @@ def build_payload(df: pd.DataFrame, stock_code: str, stock_name: str | None = No
     p_low = min(d["low"] for d in days)
     p_high = max(d["high"] for d in days)
 
+    last_date = days[-1]["date"]
+    last_df = df[df["date"] == last_date]
+    intraday_5m = build_intraday_5m_bars(last_df)
+
     return {
         "stock": stock_code,
         "name": stock_name or stock_code,
@@ -197,6 +240,8 @@ def build_payload(df: pd.DataFrame, stock_code: str, stock_name: str | None = No
         "date_from": days[0]["date"],
         "date_to": days[-1]["date"],
         "days": days,
+        "intraday_5m": intraday_5m,
+        "intraday_bar_minutes": INTRADAY_BAR_MINUTES,
     }
 
 

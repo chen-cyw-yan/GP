@@ -48,9 +48,33 @@
     halfW: 0,
   };
 
+  function isIntraday5m() {
+    return (
+      viewMode === "intraday" &&
+      fullPayload &&
+      fullPayload.intraday_5m &&
+      fullPayload.intraday_5m.length > 0
+    );
+  }
+
+  function dayColumnLabel(day) {
+    if (day.label) return day.label;
+    if (day.date && day.date.length > 5) return day.date.slice(5);
+    return day.date || "";
+  }
+
   function applyViewMode() {
     if (!fullPayload) return;
-    if (viewMode === "intraday" && fullPayload.days.length) {
+    if (isIntraday5m()) {
+      const bars = fullPayload.intraday_5m;
+      DATA = Object.assign({}, fullPayload, { days: bars });
+      const n = bars.length;
+      view.startPct = Math.max(
+        0,
+        100 - Math.min(100, Math.round((48 / Math.max(n, 1)) * 100))
+      );
+      view.endPct = 100;
+    } else if (viewMode === "intraday" && fullPayload.days.length) {
       const last = fullPayload.days[fullPayload.days.length - 1];
       DATA = Object.assign({}, fullPayload, { days: [last] });
       view.startPct = 0;
@@ -64,9 +88,25 @@
       );
       view.endPct = 100;
     }
-    view.priceMin = DATA.price_min;
-    view.priceMax = DATA.price_max;
+    const bounds = getDataPriceBounds(DATA.days);
+    view.priceMin = bounds.min;
+    view.priceMax = bounds.max;
     view.priceAutoFit = true;
+  }
+
+  /** 数据整体价位边界（日线用全局 min/max；5 分钟用真实成交价范围） */
+  function getDataPriceBounds(days) {
+    if (isIntraday5m()) {
+      const src =
+        days && days.length
+          ? days
+          : fullPayload.intraday_5m || (DATA && DATA.days) || [];
+      return calcRawPriceRange(src);
+    }
+    return {
+      min: DATA ? DATA.price_min : 0,
+      max: DATA ? DATA.price_max : 1,
+    };
   }
 
   function mapVal(v, inMin, inMax, outMin, outMax) {
@@ -240,7 +280,30 @@
     }
   }
 
+  /** 5 分钟：取可见数据真实高低价，不按步长扩缩 */
+  function calcRawPriceRange(days) {
+    if (!days.length) {
+      return { min: 0, max: 1 };
+    }
+    let pMin = Infinity;
+    let pMax = -Infinity;
+    days.forEach(function (d) {
+      (d.buckets || []).forEach(function (b) {
+        if (b.price < pMin) pMin = b.price;
+        if (b.price > pMax) pMax = b.price;
+      });
+      if (d.low != null && isFinite(d.low)) pMin = Math.min(pMin, d.low);
+      if (d.high != null && isFinite(d.high)) pMax = Math.max(pMax, d.high);
+    });
+    if (!isFinite(pMin) || !isFinite(pMax)) {
+      return getDataPriceBounds(days);
+    }
+    if (pMax <= pMin) pMax = pMin + 0.01;
+    return { min: pMin, max: pMax };
+  }
+
   function calcDaysPriceRange(days) {
+    if (isIntraday5m()) return calcRawPriceRange(days);
     if (!days.length) return { min: DATA.price_min, max: DATA.price_max };
     let pMin = Infinity;
     let pMax = -Infinity;
@@ -262,6 +325,24 @@
     pMax = Math.min(DATA.price_max, pMax);
     if (pMax - pMin < step) pMax = Math.min(DATA.price_max, pMin + step);
     return { min: pMin, max: pMax };
+  }
+
+  function collectAxisPrices(days, pMin, pMax) {
+    const set = new Set();
+    days.forEach(function (d) {
+      (d.buckets || []).forEach(function (b) {
+        set.add(b.price);
+      });
+      if (d.low != null && isFinite(d.low)) set.add(d.low);
+      if (d.high != null && isFinite(d.high)) set.add(d.high);
+    });
+    const arr = Array.from(set).filter(function (p) {
+      return p >= pMin - 0.0001 && p <= pMax + 0.0001;
+    });
+    arr.sort(function (a, b) {
+      return a - b;
+    });
+    return arr;
   }
 
   function fitPriceToVisibleDays() {
@@ -311,13 +392,14 @@
 
   function zoomPrice(factor) {
     view.priceAutoFit = false;
+    const bounds = getDataPriceBounds(DATA.days);
     const mid = (view.priceMin + view.priceMax) / 2;
     const half = ((view.priceMax - view.priceMin) / 2) * factor;
-    view.priceMin = Math.max(DATA.price_min, mid - half);
-    view.priceMax = Math.min(DATA.price_max, mid + half);
+    view.priceMin = Math.max(bounds.min, mid - half);
+    view.priceMax = Math.min(bounds.max, mid + half);
     if (view.priceMax - view.priceMin < 0.02) {
-      view.priceMin = DATA.price_min;
-      view.priceMax = DATA.price_max;
+      view.priceMin = bounds.min;
+      view.priceMax = bounds.max;
     }
     draw();
   }
@@ -373,10 +455,16 @@
     const pMax = view.priceMax;
     const right = canvasW - PRICE_AXIS_W;
     const halfW = colW * 0.46;
-    const priceSpan = Math.max(pMax - pMin, DATA.price_step);
-    const totalPriceLevels = Math.max(1, Math.round(priceSpan / DATA.price_step));
-    let barH = (bottom - top) / totalPriceLevels * 0.92;
-    barH = Math.max(2, barH);
+    const intraday5m = isIntraday5m();
+    let barH;
+    if (intraday5m) {
+      barH = Math.max(2, Math.min(6, Math.round((bottom - top) / 120)));
+    } else {
+      const priceSpan = Math.max(pMax - pMin, DATA.price_step);
+      const totalPriceLevels = Math.max(1, Math.round(priceSpan / DATA.price_step));
+      barH = (bottom - top) / totalPriceLevels * 0.92;
+      barH = Math.max(2, barH);
+    }
     const fontPx = Math.max(
       6,
       Math.min(11, Math.round(Math.min(colW / 12, barH + 3)))
@@ -389,32 +477,54 @@
     drawState.colW = colW;
     drawState.halfW = halfW;
 
-    const gridStep = DATA.price_step;
-    const gridStart = Math.floor(pMin / gridStep) * gridStep;
-    const gridCount = Math.max(1, Math.round(priceSpan / gridStep));
-    const labelEvery = Math.max(1, Math.ceil(gridCount / 24));
-    let gridIdx = 0;
-    for (
-      let p = gridStart;
-      p <= pMax + gridStep * 0.001;
-      p = Math.round((p + gridStep) * 10000) / 10000
-    ) {
-      const y = mapVal(p, pMin, pMax, bottom, top);
-      if (y >= top - 1 && y <= bottom + 1) {
-        ctx.strokeStyle = gridIdx % labelEvery === 0 ? C.grid : "#181c24";
+    if (intraday5m) {
+      const axisPrices = collectAxisPrices(days, pMin, pMax);
+      const labelEvery = Math.max(1, Math.ceil(axisPrices.length / 20));
+      axisPrices.forEach(function (p, idx) {
+        const y = mapVal(p, pMin, pMax, bottom, top);
+        if (y < top - 1 || y > bottom + 1) return;
+        ctx.strokeStyle = idx % labelEvery === 0 ? C.grid : "#181c24";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(LABEL_W, y);
         ctx.lineTo(right, y);
         ctx.stroke();
-        if (gridIdx % labelEvery === 0) {
+        if (idx % labelEvery === 0) {
           ctx.fillStyle = C.text;
           ctx.font = "10px monospace";
           ctx.textAlign = "left";
           ctx.fillText(p.toFixed(2), right + 6, y + 3);
         }
+      });
+    } else {
+      const gridStep = DATA.price_step;
+      const priceSpan = Math.max(pMax - pMin, gridStep);
+      const gridStart = Math.floor(pMin / gridStep) * gridStep;
+      const gridCount = Math.max(1, Math.round(priceSpan / gridStep));
+      const labelEvery = Math.max(1, Math.ceil(gridCount / 24));
+      let gridIdx = 0;
+      for (
+        let p = gridStart;
+        p <= pMax + gridStep * 0.001;
+        p = Math.round((p + gridStep) * 10000) / 10000
+      ) {
+        const y = mapVal(p, pMin, pMax, bottom, top);
+        if (y >= top - 1 && y <= bottom + 1) {
+          ctx.strokeStyle = gridIdx % labelEvery === 0 ? C.grid : "#181c24";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(LABEL_W, y);
+          ctx.lineTo(right, y);
+          ctx.stroke();
+          if (gridIdx % labelEvery === 0) {
+            ctx.fillStyle = C.text;
+            ctx.font = "10px monospace";
+            ctx.textAlign = "left";
+            ctx.fillText(p.toFixed(2), right + 6, y + 3);
+          }
+        }
+        gridIdx++;
       }
-      gridIdx++;
     }
 
     days.forEach(function (day, vi) {
@@ -429,7 +539,7 @@
       ctx.fillStyle = day.close >= day.open ? C.buyStrong : C.sellStrong;
       ctx.font = Math.max(9, fontPx - 1) + "px monospace";
       ctx.textAlign = "center";
-      ctx.fillText(day.date.slice(5), cx, bottom + 12);
+      ctx.fillText(dayColumnLabel(day), cx, bottom + 12);
       ctx.fillStyle = C.text;
       ctx.font = Math.max(8, fontPx - 2) + "px monospace";
       ctx.fillText(fmtVol(day.volume), cx, bottom + 24);
@@ -519,9 +629,7 @@
     inner.style.width = canvasW + "px";
 
     const rows = [
-      ["指标", ...days.map(function (d) {
-        return d.date.slice(5);
-      })],
+      ["指标", ...days.map(dayColumnLabel)],
       ["Volume", ...days.map(function (d) {
         return d.volume;
       })],
@@ -602,9 +710,7 @@
     if (!DATA) return;
     const el = document.getElementById("datazoom-chart");
     if (!el) return;
-    const dates = DATA.days.map(function (d) {
-      return d.date.slice(5);
-    });
+    const dates = DATA.days.map(dayColumnLabel);
     const vols = DATA.days.map(function (d) {
       return d.volume;
     });
