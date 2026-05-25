@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from eltdx import TdxClient
 
-DEFAULT_STOCK = "sh603203"
+DEFAULT_STOCK = "sz002842"
 DEFAULT_DAYS = 30
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "charts"
 

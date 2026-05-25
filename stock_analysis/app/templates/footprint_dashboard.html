@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="footprint-dashboard-root">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title or '买卖足迹 · Bid/Ask Volume Profile' }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/footprint_dashboard.css') }}">
+</head>
+<body class="footprint-dashboard-body">
+    <div class="layout-footprint">
+        <aside class="sidebar-fp" aria-label="导航">
+            <div class="sidebar-fp-head">
+                <h2>导航</h2>
+                <a href="{{ url_for('main.index') }}" class="sidebar-fp-home">首页</a>
+                <a href="{{ url_for('strategy.kline_dashboard') }}" class="sidebar-fp-home">K线</a>
+            </div>
+
+            <label class="fp-label" for="stock-pool">股票池</label>
+            <select id="stock-pool" class="fp-select">
+                <option value="pullup" selected>试盘信号股池</option>
+                <option value="recent_spike">近期试盘（近7日≥2次）</option>
+                <option value="startup">启动策列</option>
+            </select>
+
+            <label class="fp-label" for="stock-search">检索</label>
+            <div class="search-row">
+                <input type="text" id="stock-search" placeholder="代码或名称（全市场检索）" autocomplete="off">
+            </div>
+
+            <label class="fp-label" for="manual-code">手动加载足迹</label>
+            <div class="search-row">
+                <input type="text" id="manual-code" placeholder="如 sh600030" autocomplete="off">
+                <button type="button" class="btn-small" id="btn-load-manual">加载</button>
+            </div>
+
+            <div class="list-panel">
+                <div id="sidebar-normal">
+                    <div class="acc-scroll-list" id="scroll-pool">
+                        <div class="stock-list" id="list-pool"></div>
+                    </div>
+                    <div class="list-pager" id="pager-pool-wrap">
+                        <div class="pager-row">
+                            <button type="button" class="pager-btn" id="pager-pool-prev">上一页</button>
+                            <span class="pager-info" id="pager-pool-info">—</span>
+                            <button type="button" class="pager-btn" id="pager-pool-next">下一页</button>
+                        </div>
+                        <div class="pager-size-row">
+                            <label for="pager-pool-size">每页</label>
+                            <select id="pager-pool-size" class="pager-select">
+                                <option value="10" selected>10</option>
+                                <option value="20">20</option>
+                                <option value="50">50</option>
+                            </select>
+                            <span>条</span>
+                        </div>
+                    </div>
+                </div>
+                <div id="sidebar-search" hidden>
+                    <div class="fp-label" id="search-panel-title">检索结果</div>
+                    <div class="acc-scroll-list acc-scroll-list--search" id="scroll-search">
+                        <div class="stock-list" id="list-search"></div>
+                    </div>
+                    <div class="list-pager" id="pager-search-wrap">
+                        <div class="pager-row">
+                            <button type="button" class="pager-btn" id="pager-search-prev">上一页</button>
+                            <span class="pager-info" id="pager-search-info">—</span>
+                            <button type="button" class="pager-btn" id="pager-search-next">下一页</button>
+                        </div>
+                        <div class="pager-size-row">
+                            <label for="pager-search-size">每页</label>
+                            <select id="pager-search-size" class="pager-select">
+                                <option value="10" selected>10</option>
+                                <option value="20">20</option>
+                                <option value="50">50</option>
+                            </select>
+                            <span>条</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-fp">
+            <header class="fp-header">
+                <div class="fp-header-left">
+                    <div class="fp-symbol" id="fp-stock-title">请选择左侧股票</div>
+                    <div class="fp-meta" id="fp-meta">— Bid/Ask Volume Profile</div>
+                </div>
+                <div class="fp-legend">
+                    <span><i class="dot dot-red"></i>主买(Ask)</span>
+                    <span><i class="dot dot-green"></i>主卖(Bid)</span>
+                </div>
+                <div class="fp-view-toggle" role="group" aria-label="视图切换">
+                    <button type="button" class="view-btn" id="btn-view-intraday" title="单日分笔（最近交易日）">分时</button>
+                    <button type="button" class="view-btn active" id="btn-view-daily" title="按交易日分列足迹">日线</button>
+                </div>
+            </header>
+
+            <div class="fp-chart-wrap" id="fp-chart-wrap">
+                <div id="footprint-root" hidden>
+                    <div id="main-area">
+                        <div id="chart-area">
+                            <div id="chart-scroll">
+                                <canvas id="canvas"></canvas>
+                                <div id="chart-overlay">
+                                    <div id="crosshair-line" class="crosshair-h"></div>
+                                    <div id="crosshair-price" class="crosshair-price"></div>
+                                </div>
+                            </div>
+                            <div class="toolbar">
+                                <button type="button" id="btnLatest" title="显示最近日期">最新</button>
+                                <button type="button" id="btnReset" title="重置缩放">重置</button>
+                            </div>
+                        </div>
+                        <div id="datazoom-chart"></div>
+                    </div>
+                    <div id="stats">
+                        <div id="stats-inner">
+                            <table id="statsTable"></table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="fp-status" id="fp-status"></div>
+        </main>
+    </div>
+
+    <div id="bar-tooltip"></div>
+
+    <div class="fp-load-modal" id="fp-load-modal" hidden aria-hidden="true" role="dialog" aria-labelledby="fp-load-modal-title">
+        <div class="fp-load-modal-backdrop"></div>
+        <div class="fp-load-modal-panel">
+            <h3 class="fp-load-modal-title" id="fp-load-modal-title">加载数据</h3>
+            <p class="fp-load-modal-stock" id="fp-load-modal-stock">—</p>
+            <div class="fp-load-progress-track" aria-hidden="true">
+                <div class="fp-load-progress-bar" id="fp-load-progress-bar"></div>
+            </div>
+            <p class="fp-load-modal-status" id="fp-load-modal-status">正在连接通达信分笔服务…</p>
+            <p class="fp-load-modal-hint">拉取近 30 个交易日分笔，请稍候</p>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+    <script src="{{ url_for('static', filename='js/footprint_chart.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/footprint_dashboard.js') }}"></script>
+</body>
+</html>
