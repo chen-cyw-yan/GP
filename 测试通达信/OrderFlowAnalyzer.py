@@ -31,6 +31,18 @@ class OrderFlowAnalyzer:
 
         self.last_trade_time = None
 
+        # =========================
+        # 全局累计统计
+        # =========================
+
+        self.total_buy_volume = 0
+        self.total_sell_volume = 0
+
+        self.total_big_buy_volume = 0
+        self.total_big_sell_volume = 0
+
+        self.start_price = None
+
     # =========================
     # 添加tick
     # =========================
@@ -38,6 +50,27 @@ class OrderFlowAnalyzer:
     def add_tick(self, tick):
 
         self.tick_buffer.append(tick)
+
+        # 初始化起始价格
+        if self.start_price is None:
+            self.start_price = tick["price"]
+
+        # 累计主动买卖量
+        if tick["side"] == "buy":
+
+            self.total_buy_volume += tick["volume"]
+
+            # 大单统计
+            if tick["volume"] >= BIG_ORDER_THRESHOLD:
+                self.total_big_buy_volume += tick["volume"]
+
+        elif tick["side"] == "sell":
+
+            self.total_sell_volume += tick["volume"]
+
+            # 大单统计
+            if tick["volume"] >= BIG_ORDER_THRESHOLD:
+                self.total_big_sell_volume += tick["volume"]
 
     # =========================
     # 转DataFrame
@@ -53,7 +86,7 @@ class OrderFlowAnalyzer:
         return df
 
     # =========================
-    # 基础统计
+    # 基础统计（窗口内）
     # =========================
 
     def basic_stats(self, df):
@@ -64,7 +97,7 @@ class OrderFlowAnalyzer:
         buy_volume = buy_df["volume"].sum()
         sell_volume = sell_df["volume"].sum()
 
-        total_volume = df["volume"].sum()
+        total_volume = buy_volume + sell_volume
 
         delta = buy_volume - sell_volume
 
@@ -81,19 +114,73 @@ class OrderFlowAnalyzer:
         }
 
     # =========================
+    # 全局累计统计
+    # =========================
+
+    def total_stats(self, latest_price):
+
+        total_delta = (
+            self.total_buy_volume
+            - self.total_sell_volume
+        )
+
+        total_volume = (
+            self.total_buy_volume
+            + self.total_sell_volume
+        )
+
+        buy_ratio = 0
+
+        if total_volume > 0:
+            buy_ratio = (
+                self.total_buy_volume / total_volume
+            )
+
+        # 大单Delta
+        big_delta = (
+            self.total_big_buy_volume
+            - self.total_big_sell_volume
+        )
+
+        # 价格变化
+        price_change = 0
+
+        if self.start_price is not None:
+            price_change = latest_price - self.start_price
+
+        return {
+            "total_buy_volume": self.total_buy_volume,
+            "total_sell_volume": self.total_sell_volume,
+            "total_delta": total_delta,
+            "total_buy_ratio": round(buy_ratio, 4),
+
+            "big_buy_volume": self.total_big_buy_volume,
+            "big_sell_volume": self.total_big_sell_volume,
+            "big_delta": big_delta,
+
+            "start_price": self.start_price,
+            "price_change": round(price_change, 4)
+        }
+
+    # =========================
     # VWAP
     # =========================
 
     def calc_vwap(self, df):
 
-        total_amount = (df["price"] * df["volume"]).sum()
+        total_amount = (
+            df["price"] * df["volume"]
+        ).sum()
 
         total_volume = df["volume"].sum()
 
         if total_volume == 0:
             return 0
 
-        return round(total_amount / total_volume, 4)
+        return round(
+            total_amount / total_volume,
+            4
+        )
 
     # =========================
     # 大单检测
@@ -101,7 +188,9 @@ class OrderFlowAnalyzer:
 
     def detect_big_orders(self, df):
 
-        big_df = df[df["volume"] >= BIG_ORDER_THRESHOLD]
+        big_df = df[
+            df["volume"] >= BIG_ORDER_THRESHOLD
+        ]
 
         if big_df.empty:
             return []
@@ -146,11 +235,19 @@ class OrderFlowAnalyzer:
                 current_buy = 0
 
             else:
+
                 current_buy = 0
                 current_sell = 0
 
-            max_buy_streak = max(max_buy_streak, current_buy)
-            max_sell_streak = max(max_sell_streak, current_sell)
+            max_buy_streak = max(
+                max_buy_streak,
+                current_buy
+            )
+
+            max_sell_streak = max(
+                max_sell_streak,
+                current_sell
+            )
 
         return {
             "max_buy_streak": max_buy_streak,
@@ -171,7 +268,9 @@ class OrderFlowAnalyzer:
         first_price = df.iloc[0]["price"]
         last_price = df.iloc[-1]["price"]
 
-        price_change = last_price - first_price
+        price_change = (
+            last_price - first_price
+        )
 
         delta = stats["delta"]
 
@@ -201,13 +300,19 @@ class OrderFlowAnalyzer:
         score += stats["delta"] * 0.02
 
         # 主动买占比
-        score += (stats["buy_ratio"] - 0.5) * 100
+        score += (
+            stats["buy_ratio"] - 0.5
+        ) * 100
 
         # 连续buy
-        score += wave["max_buy_streak"] * 2
+        score += (
+            wave["max_buy_streak"] * 2
+        )
 
         # 连续sell
-        score -= wave["max_sell_streak"] * 2
+        score -= (
+            wave["max_sell_streak"] * 2
+        )
 
         score = max(0, min(100, score))
 
@@ -224,33 +329,66 @@ class OrderFlowAnalyzer:
         if df.empty:
             return
 
-        # 最近30秒
+        # 最新价格
+        latest_price = df.iloc[-1]["price"]
+
+        # =========================
+        # 最近30秒窗口
+        # =========================
+
         latest_time = df.iloc[-1]["datetime"]
 
-        df = df[
-            (latest_time - df["datetime"]).dt.total_seconds()
+        window_df = df[
+            (
+                latest_time
+                - df["datetime"]
+            ).dt.total_seconds()
             <= WINDOW_SECONDS
         ]
 
-        stats = self.basic_stats(df)
+        # =========================
+        # 窗口统计
+        # =========================
 
-        vwap = self.calc_vwap(df)
+        stats = self.basic_stats(window_df)
 
-        wave = self.detect_aggressive_wave(df)
+        vwap = self.calc_vwap(window_df)
 
-        absorption = self.detect_absorption(df)
+        wave = self.detect_aggressive_wave(
+            window_df
+        )
 
-        score = self.calc_score(df)
+        absorption = self.detect_absorption(
+            window_df
+        )
 
-        latest_price = df.iloc[-1]["price"]
+        score = self.calc_score(window_df)
 
-        print("\n" + "=" * 60)
+        # =========================
+        # 全局统计
+        # =========================
+
+        total_stats = self.total_stats(
+            latest_price
+        )
+
+        # =========================
+        # 输出
+        # =========================
+
+        print("\n" + "=" * 70)
 
         print(f"时间: {datetime.now()}")
 
         print(f"最新价: {latest_price}")
 
-        print(f"VWAP: {vwap}")
+        print(f"VWAP(30s): {vwap}")
+
+        # =========================
+        # 30秒窗口
+        # =========================
+
+        print("\n===== 30秒窗口 =====")
 
         print(f"主动买量: {stats['buy_volume']}")
 
@@ -268,25 +406,111 @@ class OrderFlowAnalyzer:
 
         print(f"订单流评分: {score}")
 
+        # =========================
+        # 全局累计
+        # =========================
+
+        print("\n===== 全局累计 =====")
+
+        print(
+            f"累计主动买量: "
+            f"{total_stats['total_buy_volume']}"
+        )
+
+        print(
+            f"累计主动卖量: "
+            f"{total_stats['total_sell_volume']}"
+        )
+
+        print(
+            f"累计Delta: "
+            f"{total_stats['total_delta']}"
+        )
+
+        print(
+            f"累计主动买占比: "
+            f"{total_stats['total_buy_ratio']}"
+        )
+
+        print(
+            f"累计大单买量: "
+            f"{total_stats['big_buy_volume']}"
+        )
+
+        print(
+            f"累计大单卖量: "
+            f"{total_stats['big_sell_volume']}"
+        )
+
+        print(
+            f"累计大单Delta: "
+            f"{total_stats['big_delta']}"
+        )
+
+        print(
+            f"起始价格: "
+            f"{total_stats['start_price']}"
+        )
+
+        print(
+            f"累计涨跌: "
+            f"{total_stats['price_change']}"
+        )
+
+        # =========================
         # 强信号
+        # =========================
 
         if score >= 70:
-            print(">>> 强攻击信号")
+            print("\n>>> 强攻击信号")
 
         if score <= 30:
-            print(">>> 强卖压信号")
+            print("\n>>> 强卖压信号")
 
-        # 大单
+        # =========================
+        # 大单检测
+        # =========================
 
-        big_orders = self.detect_big_orders(df)
+        big_orders = self.detect_big_orders(
+            window_df
+        )
 
         if big_orders:
 
-            print("\n大单检测:")
+            print("\n===== 最近大单 =====")
 
             for order in big_orders[-5:]:
 
                 print(order)
+
+        # =========================
+        # 订单流推断
+        # =========================
+
+        print("\n===== 订单流推断 =====")
+
+        total_delta = total_stats["total_delta"]
+        price_change = total_stats["price_change"]
+
+        if total_delta > 0 and price_change > 0:
+
+            print("资金与价格共振上涨（主动性强）")
+
+        elif total_delta > 0 and price_change <= 0:
+
+            print("买盘强但价格不涨（疑似吸筹/出货）")
+
+        elif total_delta < 0 and price_change >= 0:
+
+            print("卖压大但价格抗跌（承接强）")
+
+        elif total_delta < 0 and price_change < 0:
+
+            print("资金与价格共振下跌（弱势）")
+
+        else:
+
+            print("中性")
 
 
 # =========================
@@ -328,12 +552,21 @@ def main():
                     seen.add(uid)
 
                     tick = {
+
                         "time": item.time,
-                        "datetime": pd.to_datetime(item.time),
+
+                        "datetime": pd.to_datetime(
+                            item.time
+                        ),
+
                         "price": item.price,
+
                         "volume": item.volume,
+
                         "status": item.status,
+
                         "side": item.side,
+
                         "order_count": item.order_count
                     }
 
