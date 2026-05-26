@@ -18,6 +18,8 @@ BIG_ORDER_THRESHOLD = 100      # 大单阈值
 WINDOW_SECONDS = 30            # 滑动窗口秒数
 SLEEP_SECONDS = 1
 
+MAX_BUFFER_SIZE = 50000
+
 
 # =========================
 # 订单流分析类
@@ -27,7 +29,9 @@ class OrderFlowAnalyzer:
 
     def __init__(self):
 
-        self.tick_buffer = deque(maxlen=5000)
+        self.tick_buffer = deque(
+            maxlen=MAX_BUFFER_SIZE
+        )
 
         self.last_trade_time = None
 
@@ -82,6 +86,9 @@ class OrderFlowAnalyzer:
             return pd.DataFrame()
 
         df = pd.DataFrame(self.tick_buffer)
+
+        # 时间排序（非常重要）
+        df = df.sort_values("datetime")
 
         return df
 
@@ -333,7 +340,7 @@ class OrderFlowAnalyzer:
         latest_price = df.iloc[-1]["price"]
 
         # =========================
-        # 最近30秒窗口
+        # 最近窗口
         # =========================
 
         latest_time = df.iloc[-1]["datetime"]
@@ -345,6 +352,9 @@ class OrderFlowAnalyzer:
             ).dt.total_seconds()
             <= WINDOW_SECONDS
         ]
+
+        if window_df.empty:
+            return
 
         # =========================
         # 窗口统计
@@ -514,6 +524,32 @@ class OrderFlowAnalyzer:
 
 
 # =========================
+# 唯一ID
+# =========================
+
+def make_uid(item):
+
+    return (
+
+        str(item.time),
+
+        float(item.price),
+
+        int(item.volume),
+
+        str(item.side),
+
+        int(
+            getattr(
+                item,
+                "order_count",
+                0
+            )
+        )
+    )
+
+
+# =========================
 # 主程序
 # =========================
 
@@ -525,27 +561,91 @@ def main():
 
     with TdxClient() as client:
 
+        # =========================
+        # 首次全量初始化
+        # =========================
+
+        print("初始化全量逐笔...")
+
+        full_page = client.get_trades_all(
+            CODE
+        )
+
+        full_items = full_page.items
+
+        print(
+            f"全量数据条数: "
+            f"{len(full_items)}"
+        )
+
+        # 全量初始化
+        for item in full_items:
+
+            uid = make_uid(item)
+
+            if uid in seen:
+                continue
+
+            seen.add(uid)
+
+            tick = {
+
+                "time": item.time,
+
+                "datetime": pd.to_datetime(
+                    item.time
+                ),
+
+                "price": item.price,
+
+                "volume": item.volume,
+
+                "status": item.status,
+
+                "side": item.side,
+
+                "order_count": getattr(
+                    item,
+                    "order_count",
+                    0
+                )
+            }
+
+            analyzer.add_tick(tick)
+
+        print("全量初始化完成")
+
+        analyzer.analyze()
+
+        # =========================
+        # 增量实时
+        # =========================
+
         while True:
 
             try:
 
                 live_page = client.get_trades(
+
                     CODE,
+
                     start=0,
+
                     count=200
                 )
 
-                items = live_page.items
+                items = list(live_page.items)
+
+                # get_trades通常倒序
+                items.reverse()
+
+                new_count = 0
 
                 for item in items:
 
-                    uid = (
-                        item.time,
-                        item.price,
-                        item.volume,
-                        item.side
-                    )
+                    uid = make_uid(item)
 
+                    # 去重
                     if uid in seen:
                         continue
 
@@ -567,12 +667,26 @@ def main():
 
                         "side": item.side,
 
-                        "order_count": item.order_count
+                        "order_count": getattr(
+                            item,
+                            "order_count",
+                            0
+                        )
                     }
 
                     analyzer.add_tick(tick)
 
-                analyzer.analyze()
+                    new_count += 1
+
+                # 有新增才分析
+                if new_count > 0:
+
+                    print(
+                        f"\n新增成交: "
+                        f"{new_count}"
+                    )
+
+                    analyzer.analyze()
 
                 time.sleep(SLEEP_SECONDS)
 
