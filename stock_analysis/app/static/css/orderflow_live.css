@@ -1,0 +1,197 @@
+:root {
+  --of-bg: #0d0d0d;
+  --of-panel: #131722;
+  --of-border: #2a2e39;
+  --of-text: #787b86;
+  --of-text-bright: #d1d4dc;
+  --of-buy: #ef232a;
+  --of-sell: #14b143;
+  --of-accent: #2962ff;
+}
+
+html.orderflow-root,
+body.orderflow-body {
+  margin: 0;
+  height: 100%;
+  background: var(--of-bg);
+  color: var(--of-text-bright);
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+.orderflow-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 480px;
+}
+
+.of-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--of-panel);
+  border-bottom: 1px solid var(--of-border);
+}
+
+.of-toolbar h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  margin-right: 8px;
+}
+
+.of-toolbar a {
+  color: var(--of-accent);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.of-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--of-text);
+}
+
+.of-field input {
+  width: 120px;
+  padding: 6px 8px;
+  border: 1px solid var(--of-border);
+  border-radius: 4px;
+  background: #1e222d;
+  color: var(--of-text-bright);
+}
+
+.of-field input[type="number"] {
+  width: 72px;
+}
+
+.of-btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  background: var(--of-accent);
+  color: #fff;
+}
+
+.of-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.of-btn--ghost {
+  background: transparent;
+  border: 1px solid var(--of-border);
+  color: var(--of-text-bright);
+}
+
+.of-status {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--of-text);
+}
+
+.of-status.connected {
+  color: var(--of-sell);
+}
+
+.of-status.error {
+  color: var(--of-buy);
+}
+
+.of-meta {
+  font-size: 12px;
+  color: var(--of-text);
+  width: 100%;
+}
+
+.of-charts {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.of-footprint-wrap {
+  flex: 1.1;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--of-border);
+}
+
+.of-footprint-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--of-text);
+  background: var(--of-panel);
+}
+
+.of-legend span {
+  margin-left: 12px;
+}
+
+.dot-red,
+.dot-green {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.dot-red {
+  background: var(--of-buy);
+}
+
+.dot-green {
+  background: var(--of-sell);
+}
+
+#of-footprint-area {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+  background: var(--of-bg);
+}
+
+#of-canvas {
+  display: block;
+}
+
+#of-chart-echarts {
+  flex: 0.9;
+  min-height: 220px;
+  width: 100%;
+}
+
+.of-bar-tooltip {
+  position: fixed;
+  z-index: 1000;
+  display: none;
+  padding: 8px 10px;
+  background: rgba(30, 34, 45, 0.96);
+  border: 1px solid var(--of-border);
+  border-radius: 4px;
+  font-size: 12px;
+  pointer-events: none;
+  line-height: 1.5;
+}
+
+.of-bar-tooltip .tt-buy {
+  color: var(--of-buy);
+}
+
+.of-bar-tooltip .tt-sell {
+  color: var(--of-sell);
+}

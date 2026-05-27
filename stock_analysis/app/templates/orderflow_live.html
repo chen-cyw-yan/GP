@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="orderflow-root">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title or '实时订单流' }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/orderflow_live.css') }}">
+</head>
+<body class="orderflow-body">
+    <div class="orderflow-layout">
+        <header class="of-toolbar">
+            <h1>实时订单流</h1>
+            <a href="{{ url_for('main.index') }}">首页</a>
+            <a href="{{ url_for('footprint.footprint_dashboard') }}">历史足迹</a>
+
+            <label class="of-field">
+                股票代码
+                <input type="text" id="input-code" placeholder="如 sh603203" value="sh603203" autocomplete="off">
+            </label>
+            <label class="of-field">
+                大单阈值(手)
+                <input type="number" id="input-threshold" value="100" min="1" step="1">
+            </label>
+            <button type="button" class="of-btn" id="btn-start">开始订阅</button>
+            <button type="button" class="of-btn of-btn--ghost" id="btn-stop" disabled>停止</button>
+            <span class="of-status" id="conn-status">未连接</span>
+            <div class="of-meta" id="of-meta">1 分钟 K 线 · Footprint · Delta · 累计 Delta（WebSocket 实时推送）</div>
+        </header>
+
+        <div class="of-charts">
+            <section class="of-footprint-wrap" aria-label="Footprint 足迹图">
+                <div class="of-footprint-head">
+                    <span id="fp-title">Footprint · 1 分钟</span>
+                    <div class="of-legend">
+                        <span><i class="dot-red"></i>主买(Ask)</span>
+                        <span><i class="dot-green"></i>主卖(Bid)</span>
+                    </div>
+                </div>
+                <div id="of-footprint-area">
+                    <canvas id="of-canvas"></canvas>
+                </div>
+            </section>
+            <div id="of-chart-echarts" aria-label="K线 Delta CumDelta"></div>
+        </div>
+    </div>
+
+    <div class="of-bar-tooltip" id="of-bar-tooltip"></div>
+
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+    <script src="{{ url_for('static', filename='js/orderflow_live.js') }}"></script>
+</body>
+</html>

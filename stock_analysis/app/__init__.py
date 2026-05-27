@@ -20,12 +20,16 @@ def create_app(test_config=None):
         app.config.from_mapping(test_config)
 
     from . import routes
+    from .extensions import socketio
     from .footprint_blueprint import footprint_bp
+    from .orderflow_blueprint import orderflow_bp
     from .strategy_blueprint import strategy_bp
 
     app.register_blueprint(routes.bp)
     app.register_blueprint(strategy_bp)
     app.register_blueprint(footprint_bp)
+    app.register_blueprint(orderflow_bp)
+    socketio.init_app(app)
 
     if app.config.get("WARM_STRATEGY_ON_STARTUP") and not app.testing:
         with app.app_context():

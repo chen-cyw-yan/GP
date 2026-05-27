@@ -7,5 +7,6 @@
     <p class="hint">健康检查：<a href="{{ url_for('main.health') }}">/health</a></p>
     <p class="hint">试盘策略 K 线：<a href="{{ url_for('strategy.kline_dashboard') }}">/dashboard</a></p>
     <p class="hint">买卖足迹图：<a href="{{ url_for('footprint.footprint_dashboard') }}">/footprint</a></p>
+    <p class="hint">实时订单流（1分钟 Footprint + Delta）：<a href="{{ url_for('orderflow.orderflow_live') }}">/orderflow</a></p>
 </section>
 {% endblock %}

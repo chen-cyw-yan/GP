@@ -12,7 +12,7 @@ from eltdx import TdxClient
 # 配置
 # =========================
 
-CODE = "sh603283"
+CODE = "sh603203"
 
 BIG_ORDER_THRESHOLD = 100      # 大单阈值
 WINDOW_SECONDS = 30            # 滑动窗口秒数
