@@ -3,8 +3,8 @@ import pandas as pd
 with TdxClient() as client:
     live_page = client.get_trades("sh603283",start=0, count=100)
     # live_page = client.get_trades_all("sh603283", "2026-05-22")
-    live_page = client.get_trades_all("sh603283")
-    # history_page = client.get_trades("sz000001", "2026-03-06", start=0, count=200, include_raw=True)
+    live_page = client.get_trades_all("sz002364")
+    
 items= live_page.items
 ls=[]
 for item in items:

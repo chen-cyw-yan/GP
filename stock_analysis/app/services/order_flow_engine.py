@@ -1,6 +1,6 @@
 """
-逐笔订单流引擎：1 分钟 K 线 + 价位足迹 + Delta / 累计 Delta。
-逻辑参考「测试通达信/OrderFlowAnalyzer.py」。
+逐笔订单流引擎：1 分钟 K 线 + 价位足迹 + Delta/CVD（手）+ 净流入（元）。
+分笔 volume 为手（1手=100股）。
 """
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from datetime import datetime
 from typing import Any
 
 import pandas as pd
+
+from .footprint_data import normalize_side, split_trade
 
 MAX_BUFFER_SIZE = 50000
 BAR_MINUTES = 1
@@ -25,35 +27,22 @@ def make_tick_uid(
     return (str(time_val), float(price), int(volume), str(side), int(order_count))
 
 
-def normalize_side(side) -> str:
-    if side in (1, "1", "buy", "Buy", "B", "买"):
-        return "buy"
-    if side in (-1, "-1", "sell", "Sell", "S", "卖"):
-        return "sell"
-    return "neutral"
-
-
-def _split_volume(side: str, volume: float) -> tuple[float, float]:
-    if side == "buy":
-        return volume, 0.0
-    if side == "sell":
-        return 0.0, volume
-    half = volume / 2
-    return half, half
-
-
 @dataclass
 class FootprintBucket:
     price: float
     buy: float = 0.0
     sell: float = 0.0
+    buy_amount: float = 0.0
+    sell_amount: float = 0.0
     big_buy: float = 0.0
     big_sell: float = 0.0
 
-    def add(self, side: str, volume: float, is_big: bool) -> None:
-        b, s = _split_volume(side, volume)
-        self.buy += b
-        self.sell += s
+    def add(self, side: str, volume: float, price: float, is_big: bool) -> None:
+        b_lots, s_lots, b_amt, s_amt = split_trade(side, price, volume)
+        self.buy += b_lots
+        self.sell += s_lots
+        self.buy_amount += b_amt
+        self.sell_amount += s_amt
         if is_big:
             if side == "buy":
                 self.big_buy += volume
@@ -68,6 +57,7 @@ class FootprintBucket:
             "buy": buy_i,
             "sell": sell_i,
             "delta": buy_i - sell_i,
+            "net_flow": int(round(self.buy_amount - self.sell_amount)),
             "big_buy": int(self.big_buy),
             "big_sell": int(self.big_sell),
         }
@@ -83,8 +73,12 @@ class MinuteBar:
     volume: float = 0.0
     buy_volume: float = 0.0
     sell_volume: float = 0.0
+    buy_amount: float = 0.0
+    sell_amount: float = 0.0
     delta: float = 0.0
     cum_delta: float = 0.0
+    net_flow: float = 0.0
+    cum_net_flow: float = 0.0
     buckets: dict[float, FootprintBucket] = field(default_factory=dict)
     big_order_count: int = 0
 
@@ -99,15 +93,18 @@ class MinuteBar:
     def add_tick(self, price: float, volume: float, side: str, is_big: bool) -> None:
         self.touch_price(price)
         self.volume += volume
-        b, s = _split_volume(side, volume)
-        self.buy_volume += b
-        self.sell_volume += s
+        b_lots, s_lots, b_amt, s_amt = split_trade(side, price, volume)
+        self.buy_volume += b_lots
+        self.sell_volume += s_lots
+        self.buy_amount += b_amt
+        self.sell_amount += s_amt
         self.delta = self.buy_volume - self.sell_volume
+        self.net_flow = self.buy_amount - self.sell_amount
 
         price_key = round(price, 2)
         if price_key not in self.buckets:
             self.buckets[price_key] = FootprintBucket(price=price_key)
-        self.buckets[price_key].add(side, volume, is_big)
+        self.buckets[price_key].add(side, volume, price, is_big)
         if is_big:
             self.big_order_count += 1
 
@@ -128,6 +125,8 @@ class MinuteBar:
             "sell_volume": int(self.sell_volume),
             "delta": int(self.delta),
             "cum_delta": int(self.cum_delta),
+            "net_flow": int(round(self.net_flow)),
+            "cum_net_flow": int(round(self.cum_net_flow)),
             "big_order_count": self.big_order_count,
             "buckets": bucket_list,
         }
@@ -144,6 +143,8 @@ class OrderFlowEngine:
         self._bar_index: dict[datetime, int] = {}
         self.total_buy_volume = 0.0
         self.total_sell_volume = 0.0
+        self.total_buy_amount = 0.0
+        self.total_sell_amount = 0.0
         self.start_price: float | None = None
         self.tick_count = 0
 
@@ -160,10 +161,13 @@ class OrderFlowEngine:
         return bar
 
     def _recalc_cum_delta(self) -> None:
-        running = 0.0
+        running_vol = 0.0
+        running_amt = 0.0
         for bar in self.bars:
-            running += bar.delta
-            bar.cum_delta = running
+            running_vol += bar.delta
+            bar.cum_delta = running_vol
+            running_amt += bar.net_flow
+            bar.cum_net_flow = running_amt
 
     def add_tick(self, tick: dict) -> bool:
         """添加一笔成交；返回是否为新 tick。"""
@@ -182,10 +186,11 @@ class OrderFlowEngine:
 
         is_big = volume >= self.big_order_threshold
 
-        if side == "buy":
-            self.total_buy_volume += volume
-        elif side == "sell":
-            self.total_sell_volume += volume
+        b_lots, s_lots, b_amt, s_amt = split_trade(side, price, volume)
+        self.total_buy_volume += b_lots
+        self.total_sell_volume += s_lots
+        self.total_buy_amount += b_amt
+        self.total_sell_amount += s_amt
 
         bar = self._get_or_create_bar(dt)
         bar.add_tick(price, volume, side, is_big)
@@ -196,7 +201,8 @@ class OrderFlowEngine:
         """生成 WebSocket 推送用的 JSON 快照。"""
         bars = self.bars[-max_bars:] if max_bars else self.bars
         latest_price = bars[-1].close if bars else (self.start_price or 0)
-        total_delta = self.total_buy_volume - self.total_sell_volume
+        total_delta = int(self.total_buy_volume - self.total_sell_volume)
+        total_net_flow = int(round(self.total_buy_amount - self.total_sell_amount))
 
         prices = []
         for bar in bars:
@@ -215,7 +221,8 @@ class OrderFlowEngine:
             "latest_price": round(float(latest_price), 4),
             "total_buy_volume": int(self.total_buy_volume),
             "total_sell_volume": int(self.total_sell_volume),
-            "total_delta": int(total_delta),
+            "total_delta": total_delta,
+            "total_net_flow": total_net_flow,
             "start_price": self.start_price,
             "price_min": round(price_min, 4),
             "price_max": round(price_max, 4),

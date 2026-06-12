@@ -228,7 +228,7 @@
       payload.date_from +
       " ~ " +
       payload.date_to +
-      "）· Bid/Ask Volume Profile";
+      "）· Delta/CVD=手数差 · 净流入=金额差(元)";
   }
 
   function setViewButtons() {

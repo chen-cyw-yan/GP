@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import pandas as pd
 import numpy as np
-
+from datetime import timedelta
 from eltdx import TdxClient
 import sys
 import os
@@ -14,19 +14,160 @@ from prod_online.config.feishu_utils import FeishuUtils
 # 配置
 # =========================
 
-CODE = "sh603203"
-
+CODE = "sh603738"
+NAME= ''
 BIG_ORDER_THRESHOLD = 100      # 大单阈值
 WINDOW_SECONDS = 30            # 滑动窗口秒数
 SLEEP_SECONDS = 1
 ALERT_DELTA_THRESHOLD=1500
 ALERT_COOLDOWN_SECONDS=1
 MAX_BUFFER_SIZE = 50000
+
+CODE=input("请输入股票代码：")
+NAME=input("请输入股票名称：")
+BIG_ORDER_THRESHOLD=int(input("请输入大单阈值："))
+ALERT_DELTA_THRESHOLD=int(input("请输入异动阈值："))
+
+
+
+
 # 飞书配置
 FEISHU_APP_ID = 'cli_a9256b2aef7a5cd4'
 FEISHU_APP_SECRET = 't22QBXS6MVqsXC41GoCDvbxin0tpXyL3'
 FEISHU_CHAT_ID = 'oc_cd642a7fec1dcd847e91b2e1775809d2'
 
+
+
+
+# =========================
+# 获取最近7个交易日
+# =========================
+
+def get_recent_trade_dates():
+    today = datetime.now()
+    dates = []
+    current = today
+    while len(dates) < 7:
+        current -= timedelta(days=1)
+        # 跳过周末
+        if current.weekday() >= 5:
+            continue
+        dates.append(
+            current.strftime("%Y-%m-%d")
+        )
+    return dates
+
+# =========================
+# 读取单日历史逐笔
+# =========================
+def get_history_ticks(
+    client,
+    code,
+    trade_date
+):
+    all_items = []
+    start = 0
+    while True:
+        page = client.get_trades(
+            code,
+            trade_date,
+            start=start,
+            count=200,
+            include_raw=True
+        )
+        items = list(page.items)
+        if not items:
+            break
+        all_items.extend(items)
+        if len(items) < 200:
+            break
+        start += 200
+    return all_items
+
+# =========================
+# 构建分钟累计Delta
+# =========================
+def build_intraday_curve(items):
+    rows = []
+    cumulative_delta = 0
+    cumulative_volume = 0
+    for item in items:
+        side = item.side
+        volume = item.volume
+        if side == "buy":
+            cumulative_delta += volume
+        elif side == "sell":
+            cumulative_delta -= volume
+        cumulative_volume += volume
+        t = item.time
+        if isinstance(t, datetime):
+            minute_key = t.strftime("%H:%M")
+        elif isinstance(t, str):
+            minute_key = t[:5]
+        else:
+            minute_key = pd.to_datetime(t).strftime("%H:%M")
+        rows.append({
+            "time": minute_key,
+            "delta": cumulative_delta,
+            "volume": cumulative_volume
+        })
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return pd.DataFrame()
+    # 每分钟最后值
+    minute_df = (
+        df.groupby("time")
+        .last()
+        .reset_index()
+    )
+    return minute_df
+# =========================
+# 构建7日历史基准
+# =========================
+def build_history_baseline(
+    curves
+):
+    merged = None
+    for idx, curve in enumerate(curves):
+        curve = curve.rename(
+            columns={
+                "delta": f"delta_{idx}",
+                "volume": f"volume_{idx}"
+            }
+        )
+        if merged is None:
+            merged = curve
+        else:
+            merged = merged.merge(
+                curve,
+                on="time",
+                how="outer"
+            )
+    delta_cols = [
+        c for c in merged.columns
+        if "delta_" in c
+    ]
+    volume_cols = [
+        c for c in merged.columns
+        if "volume_" in c
+    ]
+    merged["avg_delta"] = (
+        merged[delta_cols]
+        .mean(axis=1)
+    )
+    merged["avg_volume"] = (
+        merged[volume_cols]
+        .mean(axis=1)
+    )
+    baseline = {}
+    for _, row in merged.iterrows():
+        baseline[row["time"]] = {
+            "avg_delta":
+                row["avg_delta"],
+            "avg_volume":
+                row["avg_volume"]
+        }
+    return baseline
 # =========================
 # 订单流分析类
 # =========================
@@ -38,7 +179,8 @@ class OrderFlowAnalyzer:
         self.tick_buffer = deque(
             maxlen=MAX_BUFFER_SIZE
         )
-
+        # 历史基准
+        self.history_baseline = {}
         self.last_trade_time = None
         self.last_alert_time = None
         # =========================
@@ -52,11 +194,13 @@ class OrderFlowAnalyzer:
         self.total_big_sell_volume = 0
 
         self.start_price = None
+    
+
 
     # =========================
     # 添加tick
     # =========================
-
+    
     def add_tick(self, tick):
 
         self.tick_buffer.append(tick)
@@ -81,7 +225,29 @@ class OrderFlowAnalyzer:
             # 大单统计
             if tick["volume"] >= BIG_ORDER_THRESHOLD:
                 self.total_big_sell_volume += tick["volume"]
+    # =========================
+    # Delta相对强度
+    # =========================
 
+    def calc_relative_strength(
+
+        self,
+
+        current_delta,
+
+        baseline_delta
+    ):
+
+        if baseline_delta == 0:
+            return 0
+
+        return round(
+
+            current_delta
+            / baseline_delta,
+
+            2
+        )
 
     # =========================
     # 异动检测
@@ -130,24 +296,16 @@ class OrderFlowAnalyzer:
             # score >= ALERT_SCORE_THRESHOLD
         ):
 
-            msg = f"""
-                🚀 股票异动提醒
-
-                股票: {CODE}
-
-                时间: {datetime.now()}
-
-                最新价: {latest_price}
-
-                30秒Delta: {delta}
-
-                主动买占比: {buy_ratio}
-
-                订单流评分: {score}
-
-                状态:
-                主力攻击增强
-    """
+            msg ={"text": f"""
+🚀 股票异动提醒
+股票: {CODE}-{NAME}
+时间: {datetime.now()}
+最新价: {latest_price}
+30秒Delta: {delta}
+主动买占比: {buy_ratio}
+订单流评分: {score}
+状态:主力攻击增强
+            """}
 
             # print(msg)
             fs_client = FeishuUtils(FEISHU_APP_ID, FEISHU_APP_SECRET)
@@ -247,7 +405,48 @@ class OrderFlowAnalyzer:
             "start_price": self.start_price,
             "price_change": round(price_change, 4)
         }
+    # =========================
+    # Delta ZScore
+    # =========================
 
+    def calc_delta_zscore(self, df):
+
+        if len(df) < 20:
+            return 0
+
+        # 构建滚动Delta序列
+        deltas = []
+
+        chunk_size = 10
+
+        for i in range(0, len(df), chunk_size):
+
+            chunk = df.iloc[i:i + chunk_size]
+
+            if chunk.empty:
+                continue
+
+            stats = self.basic_stats(chunk)
+
+            deltas.append(stats["delta"])
+
+        if len(deltas) < 5:
+            return 0
+
+        current_delta = deltas[-1]
+
+        mean_delta = np.mean(deltas[:-1])
+
+        std_delta = np.std(deltas[:-1])
+
+        if std_delta == 0:
+            return 0
+
+        zscore = (
+            current_delta - mean_delta
+        ) / std_delta
+
+        return round(zscore, 2)
     # =========================
     # VWAP
     # =========================
@@ -369,7 +568,68 @@ class OrderFlowAnalyzer:
             return "买压吸收（可能出货）"
 
         return "正常"
+    # =========================
+    # Delta Efficiency
+    # =========================
 
+    def calc_delta_efficiency(self, df):
+
+        if len(df) < 2:
+            return 0
+
+        stats = self.basic_stats(df)
+
+        delta = abs(stats["delta"])
+
+        if delta == 0:
+            return 0
+
+        first_price = df.iloc[0]["price"]
+
+        last_price = df.iloc[-1]["price"]
+
+        price_change = abs(
+            last_price - first_price
+        )
+
+        efficiency = (
+            price_change / delta
+        )
+
+        return round(efficiency, 6)
+        # =========================
+    # Delta Momentum
+    # =========================
+
+    def calc_delta_momentum(self, df):
+
+        if len(df) < 20:
+            return 0
+
+        chunk_size = 10
+
+        deltas = []
+
+        for i in range(0, len(df), chunk_size):
+
+            chunk = df.iloc[i:i + chunk_size]
+
+            if chunk.empty:
+                continue
+
+            stats = self.basic_stats(chunk)
+
+            deltas.append(stats["delta"])
+
+        if len(deltas) < 2:
+            return 0
+
+        momentum = (
+            deltas[-1]
+            - deltas[-2]
+        )
+
+        return round(momentum, 2)
     # =========================
     # 微观结构评分
     # =========================
@@ -452,6 +712,46 @@ class OrderFlowAnalyzer:
         )
 
         score = self.calc_score(window_df)
+
+        delta_zscore = self.calc_delta_zscore(window_df)
+        delta_efficiency = self.calc_delta_efficiency(window_df)
+        delta_momentum = self.calc_delta_momentum(window_df)
+        current_minute = latest_time.strftime(
+            "%H:%M"
+        )
+        today_delta = (
+            self.total_buy_volume
+            - self.total_sell_volume
+        )
+        today_volume = (
+            self.total_buy_volume
+            + self.total_sell_volume
+        )
+        baseline = self.history_baseline.get(
+            current_minute,
+            {}
+        )
+        avg_delta = baseline.get(
+            "avg_delta",
+            0
+        )
+
+        avg_volume = baseline.get(
+            "avg_volume",
+            0
+        )
+        delta_rs = self.calc_relative_strength(
+            today_delta,
+            avg_delta
+        )
+
+        volume_rs = self.calc_relative_strength(
+            today_volume,
+            avg_volume
+        )
+
+
+
         # =========================
         # 异动检测
         # =========================
@@ -495,17 +795,27 @@ class OrderFlowAnalyzer:
         print(f"主动卖量: {stats['sell_volume']}")
 
         print(f"Delta: {stats['delta']}")
-
+        print(f"Delta ZScore: {delta_zscore}")
+        print(
+            f"Delta Efficiency: "
+            f"{delta_efficiency}"
+        )
+        print(
+            f"Delta Momentum: "
+            f"{delta_momentum}"
+        )
         print(f"主动买占比: {stats['buy_ratio']}")
 
         print(f"最大连续Buy: {wave['max_buy_streak']}")
 
         print(f"最大连续Sell: {wave['max_sell_streak']}")
+        
 
         print(f"吸收分析: {absorption}")
 
         print(f"订单流评分: {score}")
 
+        
         # =========================
         # 全局累计
         # =========================
@@ -566,7 +876,42 @@ class OrderFlowAnalyzer:
 
         if score <= 30:
             print("\n>>> 强卖压信号")
+        print("\n===== 历史相对强度 =====")
 
+        print(
+            f"当前分钟: "
+            f"{current_minute}"
+        )
+
+        print(
+            f"今日累计Delta: "
+            f"{today_delta}"
+        )
+
+        print(
+            f"7日平均Delta: "
+            f"{round(avg_delta, 2)}"
+        )
+
+        print(
+            f"Delta Relative Strength: "
+            f"{delta_rs}"
+        )
+
+        print(
+            f"今日累计Volume: "
+            f"{today_volume}"
+        )
+
+        print(
+            f"7日平均Volume: "
+            f"{round(avg_volume, 2)}"
+        )
+
+        print(
+            f"Volume Relative Strength: "
+            f"{volume_rs}"
+        )
         # =========================
         # 大单检测
         # =========================
@@ -591,7 +936,7 @@ class OrderFlowAnalyzer:
 
         total_delta = total_stats["total_delta"]
         price_change = total_stats["price_change"]
-
+        print(f"{CODE}-{NAME}")
         if total_delta > 0 and price_change > 0:
 
             print("资金与价格共振上涨（主动性强）")
@@ -642,151 +987,86 @@ def make_uid(item):
 # =========================
 # 主程序
 # =========================
-
 def main():
-
     analyzer = OrderFlowAnalyzer()
+    
+    # 1. 首先初始化客户端
+    # 注意：必须先建立连接，才能获取数据
+    with TdxClient() as client: 
+        
+        # 2. 加载7日历史基准 (现在 client 已经定义了)
+        print("开始加载7日历史基准...")
+        trade_dates = get_recent_trade_dates()
+        curves = []
+        for trade_date in trade_dates:
+            print(f"读取历史: {trade_date}")
+            # 修复点：此时 client 已经在作用域内
+            items = get_history_ticks(client, CODE, trade_date) 
+            curve = build_intraday_curve(items)
+            if not curve.empty:
+                curves.append(curve)
+        
+        baseline = build_history_baseline(curves)
+        analyzer.history_baseline = baseline
+        print("历史基准加载完成")
 
-    seen = set()
-
-    with TdxClient() as client:
-
-        # =========================
-        # 首次全量初始化
-        # =========================
-
+        # 3. 全量初始化 (使用同一个 client)
         print("初始化全量逐笔...")
-
-        full_page = client.get_trades_all(
-            CODE
-        )
-
+        full_page = client.get_trades_all(CODE)
         full_items = full_page.items
+        print(f"全量数据条数: {len(full_items)}")
 
-        print(
-            f"全量数据条数: "
-            f"{len(full_items)}"
-        )
-
-        # 全量初始化
+        seen = set()
         for item in full_items:
-
             uid = make_uid(item)
-
             if uid in seen:
                 continue
-
             seen.add(uid)
-
             tick = {
-
                 "time": item.time,
-
-                "datetime": pd.to_datetime(
-                    item.time
-                ),
-
+                "datetime": pd.to_datetime(item.time),
                 "price": item.price,
-
                 "volume": item.volume,
-
                 "status": item.status,
-
                 "side": item.side,
-
-                "order_count": getattr(
-                    item,
-                    "order_count",
-                    0
-                )
+                "order_count": getattr(item, "order_count", 0)
             }
-
             analyzer.add_tick(tick)
-
         print("全量初始化完成")
-
         analyzer.analyze()
 
-        # =========================
-        # 增量实时
-        # =========================
-
+        # 4. 增量实时循环
         while True:
-
             try:
-
-                live_page = client.get_trades(
-
-                    CODE,
-
-                    start=0,
-
-                    count=200
-                )
-
+                live_page = client.get_trades(CODE, start=0, count=600)
                 items = list(live_page.items)
-
-                # get_trades通常倒序
                 items.reverse()
-
                 new_count = 0
-
                 for item in items:
-
                     uid = make_uid(item)
-
-                    # 去重
                     if uid in seen:
                         continue
-
                     seen.add(uid)
-
                     tick = {
-
                         "time": item.time,
-
-                        "datetime": pd.to_datetime(
-                            item.time
-                        ),
-
+                        "datetime": pd.to_datetime(item.time),
                         "price": item.price,
-
                         "volume": item.volume,
-
                         "status": item.status,
-
                         "side": item.side,
-
-                        "order_count": getattr(
-                            item,
-                            "order_count",
-                            0
-                        )
+                        "order_count": getattr(item, "order_count", 0)
                     }
-
                     analyzer.add_tick(tick)
-
                     new_count += 1
-
-                # 有新增才分析
+                
                 if new_count > 0:
-
-                    print(
-                        f"\n新增成交: "
-                        f"{new_count}"
-                    )
-
+                    print(f"\n新增成交: {new_count}")
                     analyzer.analyze()
-
+                
                 time.sleep(SLEEP_SECONDS)
-
             except Exception as e:
-
                 print("异常:", e)
-
                 time.sleep(2)
-
-
 if __name__ == "__main__":
 
     main()

@@ -114,6 +114,17 @@
     return outMin + ((outMax - outMin) * (v - inMin)) / (inMax - inMin);
   }
 
+  /** 金额（元）：Delta / CVD */
+  function fmtMoney(v) {
+    if (v == null || isNaN(v)) return "-";
+    const n = Number(v);
+    const abs = Math.abs(n);
+    const sign = n < 0 ? "-" : "";
+    if (abs >= 100000000) return sign + (abs / 100000000).toFixed(2) + "亿";
+    if (abs >= 10000) return sign + (abs / 10000).toFixed(2) + "万";
+    return sign + String(Math.round(abs));
+  }
+
   function fmtVol(v) {
     if (v >= 100000000) return (v / 100000000).toFixed(1) + "亿";
     if (v >= 10000) return (v / 10000).toFixed(1) + "万";
@@ -191,12 +202,18 @@
       fmtVol(b.buy) +
       "</b> (" +
       b.buy +
-      ")</div>" +
+      "手)</div>" +
       '<div class="tt-sell">主卖(Bid): <b>' +
       fmtVol(b.sell) +
       "</b> (" +
       b.sell +
-      ")</div>" +
+      "手)</div>" +
+      (b.delta != null
+        ? "<div>Delta: <b>" + b.delta + "</b> 手</div>"
+        : "") +
+      (b.net_flow != null
+        ? "<div>净流入: <b>" + fmtMoney(b.net_flow) + "</b></div>"
+        : "") +
       "<div>均价(VWAP): <b>" +
       avg.toFixed(2) +
       "</b></div>";
@@ -639,6 +656,12 @@
       ["CVD", ...days.map(function (d) {
         return d.cvd;
       })],
+      ["净流入", ...days.map(function (d) {
+        return d.net_flow;
+      })],
+      ["累计净流入", ...days.map(function (d) {
+        return d.net_cvd;
+      })],
     ];
 
     statsTable.innerHTML = rows
@@ -659,6 +682,17 @@
                 const cls = cell >= 0 ? "pos" : "neg";
                 return (
                   '<td style="' + style + '" class="' + cls + '">' + cell + "</td>"
+                );
+              }
+              if (
+                (ri === 4 || ri === 5) &&
+                typeof cell === "number"
+              ) {
+                const cls = cell >= 0 ? "pos" : "neg";
+                return (
+                  '<td style="' + style + '" class="' + cls + '">' +
+                  fmtMoney(cell) +
+                  "</td>"
                 );
               }
               return '<td style="' + style + '">' + cell + "</td>";
