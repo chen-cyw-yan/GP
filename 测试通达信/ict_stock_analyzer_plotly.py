@@ -335,7 +335,7 @@ def render_plotly(df,
 
 def main():
 
-    CODE = "sz002080"
+    CODE = "sh600301"
 
     df = load_stock(
         host="localhost",
