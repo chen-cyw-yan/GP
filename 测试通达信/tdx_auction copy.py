@@ -1,7 +1,8 @@
 """通达信集合竞价数据采集与强度评分。"""
 
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
+import numpy as np
 import pandas as pd
 import pymysql
 import tqdm
@@ -40,6 +41,8 @@ RESULT_COLUMNS_CN = {
     "auction_change_rate": "竞价涨幅",
     "auction_vol_of_share": "成交量占股本(%)",
     "auction_turnover": "竞价换手率(%)",
+    "concept_block_resonance": "概念板块共振分",
+    "concept_top3": "概念板块Top3",
 }
 
 # 选股过滤阈值
@@ -118,6 +121,252 @@ def fetch_stock_context(engine, before_date: str) -> pd.DataFrame:
     share_df = pd.read_sql(sql_share, con=engine)
     ctx = prev_df.merge(share_df, on="code", how="left")
     return ctx.set_index("code")
+
+
+def fetch_prev_block_date(engine, before_date: str) -> Optional[str]:
+    """获取 before_date 之前最近一个板块行情交易日。"""
+    sql = """
+    SELECT MAX(create_date) AS block_date
+    FROM gp.tdx_block_daily
+    WHERE create_date < %(before_date)s
+    """
+    df = pd.read_sql(sql, con=engine, params={"before_date": before_date})
+    if df.empty or pd.isna(df["block_date"].iloc[0]):
+        return None
+    return pd.to_datetime(df["block_date"].iloc[0]).strftime("%Y-%m-%d")
+
+
+def calc_resonance_score(scores: np.ndarray, market_factor: float) -> float:
+    """计算单只股票的概念板块共振分（与 block_analysis 口径一致）。"""
+    if len(scores) == 0:
+        return 0.0
+
+    scores = np.array(scores)
+    strength = np.mean(scores)
+    consistency = 1.0 / (1.0 + np.std(scores))
+    power = np.mean(np.square(scores))
+
+    base_score = 0.4 * strength + 0.3 * consistency + 0.3 * power
+    return base_score * (1.0 + market_factor)
+
+
+def process_market_factors(df_detail: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+    """计算板块市场环境因子并归一化 strength。"""
+    df_detail = df_detail.copy()
+    mean_val = df_detail["strength"].mean()
+    std_val = df_detail["strength"].std()
+
+    if std_val == 0 or np.isnan(std_val):
+        df_detail["zscore"] = 0.0
+    else:
+        df_detail["zscore"] = (df_detail["strength"] - mean_val) / std_val
+
+    df_detail["norm_score"] = 1.0 / (1.0 + np.exp(-df_detail["zscore"]))
+    market_mean = df_detail["norm_score"].mean()
+    market_factor = (market_mean - 0.5) * 2.0
+    return df_detail, market_factor
+
+
+def calculate_concept_resonance(
+    stock_codes: List[str],
+    df_relx: pd.DataFrame,
+    df_detail: pd.DataFrame,
+    market_factor: float,
+) -> pd.DataFrame:
+    """批量计算股票概念板块共振分。"""
+    df_codes = pd.DataFrame({"code": stock_codes})
+    df_codes["code_clean"] = df_codes["code"].astype(str).str[2:]
+
+    df_concept_relx = df_relx[df_relx["block_type"] == "概念板块"]
+    df_merge = pd.merge(
+        df_codes,
+        df_concept_relx[["stock_code", "block_code"]],
+        left_on="code_clean",
+        right_on="stock_code",
+        how="left",
+    )
+    df_merge = pd.merge(
+        df_merge,
+        df_detail[["code", "norm_score"]].rename(columns={"code": "block_code_detail"}),
+        left_on="block_code",
+        right_on="block_code_detail",
+        how="left",
+    )
+
+    def group_calc(scores: pd.Series) -> float:
+        return round(calc_resonance_score(scores.dropna().values, market_factor), 2)
+
+    df_scores = (
+        df_merge.groupby("code", group_keys=False)["norm_score"]
+        .apply(group_calc)
+        .reset_index(name="concept_block_resonance")
+    )
+    return df_scores
+
+
+def extract_concept_top3(
+    stock_codes: List[str],
+    df_relx: pd.DataFrame,
+    df_detail: pd.DataFrame,
+    top_n: int = 3,
+) -> pd.DataFrame:
+    """提取各股概念板块 TopN（按上一交易日 strength 降序）。"""
+    if not stock_codes:
+        return pd.DataFrame(columns=["code", "concept_top3"])
+
+    df_codes = pd.DataFrame({"code": stock_codes})
+    df_codes["code_clean"] = df_codes["code"].astype(str).str[2:]
+
+    df_concept = df_relx[df_relx["block_type"] == "概念板块"]
+    df_full = pd.merge(
+        df_codes,
+        df_concept[["stock_code", "block_code"]],
+        left_on="code_clean",
+        right_on="stock_code",
+        how="left",
+    )
+    # 板块详情表的 code 与股票 code 不同，避免 merge 后列名冲突
+    df_block = df_detail[["code", "strength", "name"]].rename(
+        columns={"code": "block_code_detail"}
+    )
+    df_full = pd.merge(
+        df_full,
+        df_block,
+        left_on="block_code",
+        right_on="block_code_detail",
+        how="left",
+    )
+
+    df_sorted = df_full.sort_values(["code", "strength"], ascending=[True, False])
+    df_sorted["rank"] = df_sorted.groupby("code").cumcount() + 1
+    df_top = df_sorted.loc[df_sorted["rank"] <= top_n].copy()
+    df_top = df_top.dropna(subset=["name", "strength"])
+
+    if df_top.empty:
+        return pd.DataFrame({"code": stock_codes, "concept_top3": ""})
+
+    df_top["item"] = df_top.apply(
+        lambda x: f"{x['name']}({x['strength']:.2f})", axis=1
+    )
+    result = (
+        df_top.groupby("code")["item"]
+        .apply(lambda x: "，".join(x))
+        .reset_index(name="concept_top3")
+    )
+
+    missing = set(stock_codes) - set(result["code"])
+    if missing:
+        fill_df = pd.DataFrame({"code": list(missing), "concept_top3": ""})
+        result = pd.concat([result, fill_df], ignore_index=True)
+
+    return result
+
+
+def _empty_concept_block_info(stock_codes: List[str]) -> pd.DataFrame:
+    """无板块数据时的默认返回值。"""
+    return pd.DataFrame({
+        "code": stock_codes,
+        "concept_block_resonance": 0.0,
+        "concept_top3": "",
+    })
+
+
+def fetch_concept_block_resonance(
+    engine,
+    stock_codes: List[str],
+    before_date: str,
+) -> pd.DataFrame:
+    """
+    读取上一交易日板块数据，计算各股概念板块共振分。
+
+    参数:
+        engine: SQLAlchemy 引擎
+        stock_codes: 股票代码列表（含 SH/SZ 前缀）
+        before_date: 基准日期（不含），通常为当日交易日
+
+    返回:
+        含 code、concept_block_resonance、concept_top3 的 DataFrame
+    """
+    if not stock_codes:
+        return pd.DataFrame(columns=["code", "concept_block_resonance", "concept_top3"])
+
+    block_date = fetch_prev_block_date(engine, before_date)
+    if block_date is None:
+        print(f"警告: 未找到 {before_date} 之前的板块行情，共振分置 0")
+        return _empty_concept_block_info(stock_codes)
+
+    df_relx = pd.read_sql("SELECT * FROM gp.tdx_block_stocks", con=engine)
+    if df_relx.empty:
+        print("警告: 板块关系表为空，共振分置 0")
+        return _empty_concept_block_info(stock_codes)
+    df_relx["stock_code"] = df_relx["stock_code"].astype(str)
+
+    sql_detail = """
+    SELECT * FROM gp.tdx_block_daily
+    WHERE create_date = %(block_date)s
+    """
+    df_detail = pd.read_sql(sql_detail, con=engine, params={"block_date": block_date})
+    if df_detail.empty:
+        print(f"警告: 未找到 {block_date} 板块行情，共振分置 0")
+        return _empty_concept_block_info(stock_codes)
+    df_detail["code"] = df_detail["code"].astype(str)
+
+    df_detail, market_factor = process_market_factors(df_detail)
+    print(f"板块共振基准日: {block_date}，市场环境因子: {market_factor:.4f}")
+
+    df_scores = calculate_concept_resonance(
+        stock_codes, df_relx, df_detail, market_factor
+    )
+    df_top3 = extract_concept_top3(stock_codes, df_relx, df_detail)
+
+    df_result = df_scores.merge(df_top3, on="code", how="outer")
+
+    # 补齐未匹配到板块的股票
+    missing = set(stock_codes) - set(df_result["code"])
+    if missing:
+        fill_df = pd.DataFrame({
+            "code": list(missing),
+            "concept_block_resonance": 0.0,
+            "concept_top3": "",
+        })
+        df_result = pd.concat([df_result, fill_df], ignore_index=True)
+
+    df_result["concept_block_resonance"] = df_result["concept_block_resonance"].fillna(0.0)
+    df_result["concept_top3"] = df_result["concept_top3"].fillna("")
+    return df_result
+
+
+def attach_concept_block_resonance(
+    result: pd.DataFrame,
+    engine,
+    before_date: str,
+) -> pd.DataFrame:
+    """为竞价结果附加上一交易日概念板块共振分及概念板块 Top3。"""
+    if result.empty or "股票代码" not in result.columns:
+        return result
+
+    stock_codes = result["股票代码"].astype(str).tolist()
+    block_df = fetch_concept_block_resonance(engine, stock_codes, before_date)
+    block_df = block_df.rename(columns={
+        "code": "股票代码",
+        "concept_block_resonance": "概念板块共振分",
+        "concept_top3": "概念板块Top3",
+    })
+
+    result = result.merge(block_df, on="股票代码", how="left")
+    result["概念板块共振分"] = result["概念板块共振分"].fillna(0.0)
+    result["概念板块Top3"] = result["概念板块Top3"].fillna("")
+
+    # 共振分、Top3 放在竞价综合分之后
+    insert_cols = ["概念板块共振分", "概念板块Top3"]
+    if "竞价综合分" in result.columns:
+        cols = [c for c in result.columns if c not in insert_cols]
+        insert_at = cols.index("竞价综合分") + 1
+        for i, col in enumerate(insert_cols):
+            cols.insert(insert_at + i, col)
+        result = result[cols]
+
+    return result
 
 
 def calc_auc_features(
@@ -397,6 +646,7 @@ def _format_result(result: pd.DataFrame) -> pd.DataFrame:
         "价格斜率": 6,
         "竞价综合分": 4,
         "竞价涨幅": 4,
+        "概念板块共振分": 2,
     }
     for col, digits in round_cols.items():
         if col in result.columns:
@@ -437,6 +687,7 @@ def main():
     if "价格斜率" in result.columns:
         result = result.loc[result["价格斜率"] > 0]
 
+    result = attach_concept_block_resonance(result, engine, before_date=trade_date)
     result = _format_result(result)
     print(result)
 
