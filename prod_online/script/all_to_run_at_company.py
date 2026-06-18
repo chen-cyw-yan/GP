@@ -23,7 +23,7 @@ def main():
     logger.info("="*30 + " 开始更新板块日线数据任务 " + "="*30)
 
     bk_detail.process_xls_files(r"C:/new_tdx/T0002/export/block_data")
-    
+    # exit(1)
     logger.info("="*30 + " 开始计算选股策列任务 " + "="*30)
     selector.main()
 

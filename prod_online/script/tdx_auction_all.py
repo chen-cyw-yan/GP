@@ -1,7 +1,8 @@
 """通达信集合竞价数据采集与强度评分。"""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional
-
+import time
 import numpy as np
 import pandas as pd
 import pymysql
@@ -14,11 +15,13 @@ from sqlalchemy import create_engine
 # ---------------------------------------------------------------------------
 # 常量
 # ---------------------------------------------------------------------------
-
+start_time = time.time()
 # 集合竞价撮合阶段起始时间（09:20 起）
 AUCTION_MATCH_START = (9, 20)
 # 集合竞价数据截止时间（09:30 前）
 AUCTION_CUTOFF = (9, 30)
+# 竞价数据多线程拉取并发数（每线程独立 TdxClient 连接）
+AUCTION_FETCH_WORKERS = 10
 
 # result 表头中英文对照
 RESULT_COLUMNS_CN = {
@@ -50,6 +53,7 @@ FILTER_TURNOVER_MIN = 0.05
 FILTER_TURNOVER_MAX = 0.3
 FILTER_CHANGE_RATE_MIN = 0.5   # %
 FILTER_CHANGE_RATE_MAX = 3.2   # %
+FILTER_RESONANCE_MIN = 0.68    # 概念板块共振分下限
 
 # 综合评分权重（标准化后）
 SCORE_WEIGHTS = {
@@ -369,6 +373,20 @@ def attach_concept_block_resonance(
     return result
 
 
+def _apply_resonance_filter(result: pd.DataFrame) -> pd.DataFrame:
+    """过滤概念板块共振分低于阈值的股票。"""
+    col = "概念板块共振分"
+    if result.empty or col not in result.columns:
+        return result
+
+    before = len(result)
+    result = result.loc[result[col] >= FILTER_RESONANCE_MIN]
+    after = len(result)
+    if before > after:
+        print(f"共振分过滤: 保留 {after}/{before} 只（>= {FILTER_RESONANCE_MIN}）")
+    return result
+
+
 def calc_auc_features(
     df: pd.DataFrame,
     prev_close: Optional[float] = None,
@@ -605,12 +623,10 @@ def get_data(engine, is_all: bool = False) -> pd.DataFrame:
     )
 
 
-def get_auction_data(df: pd.DataFrame) -> pd.DataFrame:
-    """从通达信拉取集合竞价 tick 数据，并截取 09:30 前的记录。"""
-    with TdxClient() as client:
-        dfs_ls = []
-        for _, v in tqdm.tqdm(df.iterrows(), total=len(df)):
-            code = v["stock_code"]
+def _fetch_one_auction(code: str) -> Optional[pd.DataFrame]:
+    """单只股票竞价 tick 拉取（线程内独立建连，避免共享 client）。"""
+    try:
+        with TdxClient() as client:
             auction = client.get_call_auction(code, include_raw=True)
             rows = [
                 {
@@ -623,20 +639,43 @@ def get_auction_data(df: pd.DataFrame) -> pd.DataFrame:
                 for i in auction.items
             ]
             if not rows:
-                continue
+                return None
             stock_df = pd.DataFrame(rows)
             stock_df["code"] = code
-            dfs_ls.append(stock_df)
+            return stock_df
+    except Exception as e:
+        print(code, e)
+        return None
 
-        if not dfs_ls:
-            return pd.DataFrame()
 
-        res_df = pd.concat(dfs_ls, ignore_index=True)
-        res_df["time"] = pd.to_datetime(res_df["time"])
+def get_auction_data(
+    df: pd.DataFrame,
+    max_workers: int = AUCTION_FETCH_WORKERS,
+) -> pd.DataFrame:
+    """从通达信多线程拉取集合竞价 tick 数据，并截取 09:30 前的记录。"""
+    codes = df["stock_code"].drop_duplicates().tolist()
+    if not codes:
+        return pd.DataFrame()
 
-        auction_day = res_df["time"].iloc[0].normalize()
-        cutoff = _auction_cutoff(auction_day, *AUCTION_CUTOFF)
-        return res_df.loc[res_df["time"] <= cutoff]
+    dfs_ls = []
+    workers = max(1, min(max_workers, len(codes)))
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_fetch_one_auction, code): code for code in codes}
+        for fut in tqdm.tqdm(as_completed(futures), total=len(futures), desc="竞价拉取"):
+            stock_df = fut.result()
+            if stock_df is not None and not stock_df.empty:
+                dfs_ls.append(stock_df)
+
+    if not dfs_ls:
+        return pd.DataFrame()
+
+    res_df = pd.concat(dfs_ls, ignore_index=True)
+    res_df["time"] = pd.to_datetime(res_df["time"])
+
+    auction_day = res_df["time"].iloc[0].normalize()
+    cutoff = _auction_cutoff(auction_day, *AUCTION_CUTOFF)
+    return res_df.loc[res_df["time"] <= cutoff]
 
 
 def _format_result(result: pd.DataFrame) -> pd.DataFrame:
@@ -686,14 +725,19 @@ def main():
 
     if "价格斜率" in result.columns:
         result = result.loc[result["价格斜率"] > 0]
-
     result = attach_concept_block_resonance(result, engine, before_date=trade_date)
+    result = _apply_resonance_filter(result)
+    if result.empty:
+        print("无结果可输出（共振分过滤后为空）")
+        return
+
     result = _format_result(result)
     print(result)
 
     output_path = r"C:\Users\cyw\Desktop\jupyternotebook\git-python\GP\回测\result.csv"
     result.to_csv(output_path, index=False)
-
+    end_time = time.time()
+    print(f"运行时间：{end_time - start_time}秒")
 
 if __name__ == "__main__":
     main()

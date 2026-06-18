@@ -22,12 +22,14 @@ def create_app(test_config=None):
     from . import routes
     from .extensions import socketio
     from .footprint_blueprint import footprint_bp
+    from .ict_blueprint import ict_bp
     from .orderflow_blueprint import orderflow_bp
     from .strategy_blueprint import strategy_bp
 
     app.register_blueprint(routes.bp)
     app.register_blueprint(strategy_bp)
     app.register_blueprint(footprint_bp)
+    app.register_blueprint(ict_bp)
     app.register_blueprint(orderflow_bp)
     socketio.init_app(app)
 

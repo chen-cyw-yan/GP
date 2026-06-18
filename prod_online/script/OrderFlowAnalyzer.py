@@ -193,6 +193,12 @@ class OrderFlowAnalyzer:
         self.total_big_buy_volume = 0
         self.total_big_sell_volume = 0
 
+        # 价格行为成交量：承接 / 进攻 / 砸盘
+        self.total_absorption_volume = 0
+        self.total_attack_volume = 0
+        self.total_dump_volume = 0
+        self.last_tick_price = None
+
         self.start_price = None
     
 
@@ -201,6 +207,22 @@ class OrderFlowAnalyzer:
     # 添加tick
     # =========================
     
+    def _classify_price_action_volume(
+        self,
+        price,
+        prev_price,
+        volume
+    ):
+        """按成交价相对上一笔价格归类成交量。"""
+        if prev_price is None:
+            return
+        if price == prev_price:
+            self.total_absorption_volume += volume
+        elif price > prev_price:
+            self.total_attack_volume += volume
+        else:
+            self.total_dump_volume += volume
+
     def add_tick(self, tick):
 
         self.tick_buffer.append(tick)
@@ -208,6 +230,14 @@ class OrderFlowAnalyzer:
         # 初始化起始价格
         if self.start_price is None:
             self.start_price = tick["price"]
+
+        # 承接 / 进攻 / 砸盘成交量（与主动买卖方向无关，仅看价格变化）
+        self._classify_price_action_volume(
+            tick["price"],
+            self.last_tick_price,
+            tick["volume"]
+        )
+        self.last_tick_price = tick["price"]
 
         # 累计主动买卖量
         if tick["side"] == "buy":
@@ -358,6 +388,44 @@ class OrderFlowAnalyzer:
         }
 
     # =========================
+    # 承接 / 进攻 / 砸盘成交量（窗口内）
+    # =========================
+
+    def calc_price_action_stats(self, df):
+
+        absorption_volume = 0
+        attack_volume = 0
+        dump_volume = 0
+
+        if df.empty:
+            return {
+                "absorption_volume": 0,
+                "attack_volume": 0,
+                "dump_volume": 0,
+            }
+
+        sorted_df = df.sort_values("datetime")
+        prev_price = None
+
+        for _, row in sorted_df.iterrows():
+            price = row["price"]
+            volume = row["volume"]
+            if prev_price is not None:
+                if price == prev_price:
+                    absorption_volume += volume
+                elif price > prev_price:
+                    attack_volume += volume
+                else:
+                    dump_volume += volume
+            prev_price = price
+
+        return {
+            "absorption_volume": absorption_volume,
+            "attack_volume": attack_volume,
+            "dump_volume": dump_volume,
+        }
+
+    # =========================
     # 全局累计统计
     # =========================
 
@@ -403,7 +471,11 @@ class OrderFlowAnalyzer:
             "big_delta": big_delta,
 
             "start_price": self.start_price,
-            "price_change": round(price_change, 4)
+            "price_change": round(price_change, 4),
+
+            "absorption_volume": self.total_absorption_volume,
+            "attack_volume": self.total_attack_volume,
+            "dump_volume": self.total_dump_volume,
         }
     # =========================
     # Delta ZScore
@@ -700,6 +772,7 @@ class OrderFlowAnalyzer:
         # =========================
 
         stats = self.basic_stats(window_df)
+        price_action_stats = self.calc_price_action_stats(window_df)
 
         vwap = self.calc_vwap(window_df)
 
@@ -793,7 +866,18 @@ class OrderFlowAnalyzer:
         print(f"主动买量: {stats['buy_volume']}")
 
         print(f"主动卖量: {stats['sell_volume']}")
-
+        print(
+            f"承接成交量: "
+            f"{price_action_stats['absorption_volume']}"
+        )
+        print(
+            f"进攻成交量: "
+            f"{price_action_stats['attack_volume']}"
+        )
+        print(
+            f"砸盘成交量: "
+            f"{price_action_stats['dump_volume']}"
+        )
         print(f"Delta: {stats['delta']}")
         print(f"Delta ZScore: {delta_zscore}")
         print(
@@ -805,6 +889,8 @@ class OrderFlowAnalyzer:
             f"{delta_momentum}"
         )
         print(f"主动买占比: {stats['buy_ratio']}")
+
+        
 
         print(f"最大连续Buy: {wave['max_buy_streak']}")
 
@@ -851,12 +937,23 @@ class OrderFlowAnalyzer:
             f"累计大单卖量: "
             f"{total_stats['big_sell_volume']}"
         )
-
         print(
             f"累计大单Delta: "
             f"{total_stats['big_delta']}"
         )
-
+        print(
+            f"累计承接成交量: "
+            f"{total_stats['absorption_volume']}"
+        )
+        print(
+            f"累计进攻成交量: "
+            f"{total_stats['attack_volume']}（{total_stats['total_buy_volume']-total_stats['attack_volume']}）"
+        )
+        print(
+            f"累计砸盘成交量: "
+            f"{total_stats['dump_volume']}（{total_stats['total_sell_volume']-total_stats['dump_volume']}）"
+        )
+    
         print(
             f"起始价格: "
             f"{total_stats['start_price']}"
@@ -866,6 +963,8 @@ class OrderFlowAnalyzer:
             f"累计涨跌: "
             f"{total_stats['price_change']}"
         )
+
+        
 
         # =========================
         # 强信号

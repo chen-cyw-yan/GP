@@ -4,5 +4,6 @@ pandas>=2.0.0,<3
 numpy>=1.24.0,<3
 sqlalchemy>=2.0.0,<3
 pymysql>=1.1.0,<2
+plotly>=5.18.0,<6
 # 买卖足迹分笔数据（通达信 eltdx，需单独安装）
 # eltdx

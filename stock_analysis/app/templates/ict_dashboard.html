@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="ict-dashboard-root">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title or 'ICT 结构分析' }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ict_dashboard.css') }}">
+</head>
+<body class="ict-dashboard-body">
+    <div class="layout-ict">
+        <aside class="sidebar-ict" aria-label="导航">
+            <div class="sidebar-ict-head">
+                <h2>导航</h2>
+                <a href="{{ url_for('main.index') }}" class="sidebar-ict-home">首页</a>
+                <a href="{{ url_for('strategy.kline_dashboard') }}" class="sidebar-ict-home">K线</a>
+            </div>
+
+            <label class="ict-label" for="stock-pool">股票池</label>
+            <select id="stock-pool" class="ict-select">
+                <option value="pullup" selected>试盘信号股池</option>
+                <option value="recent_spike">近期试盘（近7日≥2次）</option>
+                <option value="startup">启动策列</option>
+            </select>
+
+            <label class="ict-label" for="stock-search">检索</label>
+            <div class="search-row">
+                <input type="text" id="stock-search" placeholder="代码或名称（全市场检索）" autocomplete="off">
+            </div>
+
+            <label class="ict-label" for="manual-code">手动加载 ICT</label>
+            <div class="search-row">
+                <input type="text" id="manual-code" placeholder="如 sh600589" autocomplete="off">
+                <button type="button" class="btn-small" id="btn-load-manual">加载</button>
+            </div>
+
+            <div class="list-panel">
+                <div id="sidebar-normal">
+                    <div class="acc-scroll-list" id="scroll-pool">
+                        <div class="stock-list" id="list-pool"></div>
+                    </div>
+                    <div class="list-pager" id="pager-pool-wrap">
+                        <div class="pager-row">
+                            <button type="button" class="pager-btn" id="pager-pool-prev">上一页</button>
+                            <span class="pager-info" id="pager-pool-info">—</span>
+                            <button type="button" class="pager-btn" id="pager-pool-next">下一页</button>
+                        </div>
+                        <div class="pager-size-row">
+                            <label for="pager-pool-size">每页</label>
+                            <select id="pager-pool-size" class="pager-select">
+                                <option value="10" selected>10</option>
+                                <option value="20">20</option>
+                                <option value="50">50</option>
+                            </select>
+                            <span>条</span>
+                        </div>
+                    </div>
+                </div>
+                <div id="sidebar-search" hidden>
+                    <div class="ict-label" id="search-panel-title">检索结果</div>
+                    <div class="acc-scroll-list acc-scroll-list--search" id="scroll-search">
+                        <div class="stock-list" id="list-search"></div>
+                    </div>
+                    <div class="list-pager" id="pager-search-wrap">
+                        <div class="pager-row">
+                            <button type="button" class="pager-btn" id="pager-search-prev">上一页</button>
+                            <span class="pager-info" id="pager-search-info">—</span>
+                            <button type="button" class="pager-btn" id="pager-search-next">下一页</button>
+                        </div>
+                        <div class="pager-size-row">
+                            <label for="pager-search-size">每页</label>
+                            <select id="pager-search-size" class="pager-select">
+                                <option value="10" selected>10</option>
+                                <option value="20">20</option>
+                                <option value="50">50</option>
+                            </select>
+                            <span>条</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-ict">
+            <div class="chart-header">
+                <h2>ICT 结构分析</h2>
+                <div class="chart-header-right">
+                    <div class="stock-title" id="ict-stock-title">请选择左侧股票</div>
+                </div>
+            </div>
+
+            <div class="ict-summary" id="ict-summary" hidden>
+                <span class="ict-tag">Swing H <strong id="sum-sh">—</strong></span>
+                <span class="ict-tag">Swing L <strong id="sum-sl">—</strong></span>
+                <span class="ict-tag">BOS <strong id="sum-bos">—</strong></span>
+                <span class="ict-tag">CHOCH <strong id="sum-choch">—</strong></span>
+                <span class="ict-tag">多头FVG <strong id="sum-fvg-bull">—</strong></span>
+                <span class="ict-tag">空头FVG <strong id="sum-fvg-bear">—</strong></span>
+                <span class="ict-tag">多头OB <strong id="sum-ob-bull">—</strong></span>
+                <span class="ict-tag">空头OB <strong id="sum-ob-bear">—</strong></span>
+            </div>
+
+            <div class="chart-wrap">
+                <div id="chart-ict" class="chart-ict-host"></div>
+            </div>
+            <div class="status-bar" id="ict-status"></div>
+
+            <div class="ict-legend">
+                <span class="legend-item"><i class="dot dot-sh"></i>SH/SL 摆动高低点</span>
+                <span class="legend-item"><i class="dot dot-bos"></i>BOS 结构突破</span>
+                <span class="legend-item"><i class="dot dot-choch"></i>CHOCH 趋势转换</span>
+                <span class="legend-item"><i class="dot dot-fvg-bull"></i>未回补多头 FVG</span>
+                <span class="legend-item"><i class="dot dot-fvg-bear"></i>未回补空头 FVG</span>
+                <span class="legend-item"><i class="dot dot-ob-bull"></i>多头 Order Block</span>
+                <span class="legend-item"><i class="dot dot-ob-bear"></i>空头 Order Block</span>
+            </div>
+        </main>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+    <script src="{{ url_for('static', filename='js/ict_dashboard.js') }}"></script>
+</body>
+</html>
