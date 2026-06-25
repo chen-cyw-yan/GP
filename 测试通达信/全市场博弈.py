@@ -23,7 +23,7 @@ from eltdx import TdxClient
 
 # 同目录导入
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from OrderFlowAnalyzer import OrderFlowAnalyzer  # noqa: E402
+from OrderFlowAnalyzer import OrderFlowAnalyzer, make_uid  # noqa: E402
 
 # =========================
 # 配置
@@ -31,8 +31,8 @@ from OrderFlowAnalyzer import OrderFlowAnalyzer  # noqa: E402
 
 DB_URL = "mysql+pymysql://root:chen@127.0.0.1:3306/gp"
 
-# 每轮从通达信拉取的逐笔条数
-TRADES_COUNT = 150
+# 增量拉取逐笔条数（全量初始化完成后使用）
+INCREMENTAL_TRADES_COUNT = 600
 # 并发更新股票数
 WORKERS = 10
 # 每轮扫描批次大小（全市场分多轮扫完）
@@ -58,6 +58,7 @@ DISPLAY_COLUMNS = [
     "累计主买",
     "累计主卖",
     "累计delta",
+    "流入资金(万)",
     "日内涨幅",
 ]
 
@@ -109,7 +110,7 @@ def load_stock_universe(engine) -> pd.DataFrame:
 # =========================
 
 class StockFlowTracker:
-    """单只股票：逐笔去重 + OrderFlowAnalyzer 累计。"""
+    """单只股票：逐笔去重 + OrderFlowAnalyzer 累计 + 资金流入。"""
 
     def __init__(self, code: str, name: str, prev_close: float):
         self.code = code
@@ -119,24 +120,34 @@ class StockFlowTracker:
         self.seen: Set[Tuple] = set()
         self.last_price: Optional[float] = None
         self.updated_at: Optional[datetime] = None
+        # 主动买卖成交金额（元）：price * volume
+        self.total_buy_amount = 0.0
+        self.total_sell_amount = 0.0
 
     def ingest_items(self, items) -> None:
         for item in items:
-            uid = (item.time, item.price, item.volume, item.side)
+            uid = make_uid(item)
             if uid in self.seen:
                 continue
             self.seen.add(uid)
+            price = float(item.price)
+            volume = int(item.volume)
             tick = {
                 "time": item.time,
                 "datetime": pd.to_datetime(item.time),
-                "price": item.price,
-                "volume": item.volume,
+                "price": price,
+                "volume": volume,
                 "status": getattr(item, "status", None),
                 "side": item.side,
                 "order_count": getattr(item, "order_count", None),
             }
             self.analyzer.add_tick(tick)
-            self.last_price = item.price
+            amount = price * volume
+            if item.side == "buy":
+                self.total_buy_amount += amount
+            elif item.side == "sell":
+                self.total_sell_amount += amount
+            self.last_price = price
         if items:
             self.updated_at = datetime.now()
 
@@ -149,6 +160,8 @@ class StockFlowTracker:
 
         total_delta = total_buy - total_sell
         delta_ratio = total_delta / total_vol if total_vol > 0 else 0.0
+        net_inflow = self.total_buy_amount - self.total_sell_amount
+        net_inflow_wan = net_inflow / 10000.0
 
         if self.prev_close > 0:
             intraday_pct = (self.last_price / self.prev_close - 1) * 100
@@ -166,6 +179,8 @@ class StockFlowTracker:
             "total_sell": int(total_sell),
             "total_delta": int(total_delta),
             "delta_ratio": round(delta_ratio, 4),
+            "net_inflow": round(net_inflow, 2),
+            "net_inflow_wan": round(net_inflow_wan, 2),
             "intraday_pct": round(intraday_pct, 2),
             "total_volume": int(total_vol),
             "updated_at": self.updated_at,
@@ -190,6 +205,7 @@ class MarketGameEngine:
         self._batch_idx = 0
         self._lock = threading.Lock()
         self._rows_cache: List[Dict] = []
+        self._full_bootstrapped = False
 
     def _next_batch(self) -> List[str]:
         if not self.codes:
@@ -205,28 +221,71 @@ class MarketGameEngine:
         return batch
 
     @staticmethod
-    def _fetch_one(code: str) -> Tuple[str, list]:
+    def _fetch_full(code: str) -> Tuple[str, list]:
+        """全量拉取当日逐笔（启动初始化）。"""
         try:
             with TdxClient() as client:
-                page = client.get_trades(code, start=0, count=TRADES_COUNT)
-                return code, list(page.items)
+                full_page = client.get_trades_all(code)
+                return code, list(full_page.items)
         except Exception:
             return code, []
 
-    def scan_round(self) -> None:
-        batch = self._next_batch()
-        if not batch:
-            return
+    @staticmethod
+    def _fetch_incremental(code: str) -> Tuple[str, list]:
+        """增量拉取最新逐笔（全量完成后使用）。"""
+        try:
+            with TdxClient() as client:
+                page = client.get_trades(
+                    code, start=0, count=INCREMENTAL_TRADES_COUNT
+                )
+                items = list(page.items)
+                # get_trades 通常倒序，反转为时间正序便于去重累计
+                items.reverse()
+                return code, items
+        except Exception:
+            return code, []
 
+    def _ingest_batch(self, batch: List[str], fetch_fn) -> None:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             futures = {
-                pool.submit(self._fetch_one, code): code
+                pool.submit(fetch_fn, code): code
                 for code in batch
             }
             for fut in as_completed(futures):
                 code, items = fut.result()
                 if code in self.trackers and items:
                     self.trackers[code].ingest_items(items)
+
+    def bootstrap_full(self) -> None:
+        """启动时全量初始化全市场逐笔，再进入增量模式。"""
+        if not self.codes:
+            return
+
+        print("正在全量初始化逐笔（get_trades_all）...")
+        total = len(self.codes)
+        done = 0
+
+        for start in range(0, total, BATCH_SIZE):
+            batch = self.codes[start : start + BATCH_SIZE]
+            self._ingest_batch(batch, self._fetch_full)
+            done += len(batch)
+            print(f"全量初始化进度: {done}/{total}")
+
+        self._full_bootstrapped = True
+        rows = [tr.to_row() for tr in self.trackers.values() if tr.to_row()]
+        with self._lock:
+            self._rows_cache = rows
+        print(f"全量初始化完成，有成交累计 {len(rows)} 只")
+
+    def scan_round(self) -> None:
+        if not self._full_bootstrapped:
+            return
+
+        batch = self._next_batch()
+        if not batch:
+            return
+
+        self._ingest_batch(batch, self._fetch_incremental)
 
         rows = []
         for tr in self.trackers.values():
@@ -261,17 +320,17 @@ def build_boards(rows: List[Dict]) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataF
 
     df = pd.DataFrame(rows)
 
-    # 主买板：delta 为正且占比足够
+    # 主买板：delta 为正且占比足够，按流入资金降序
     buy_df = df[
         (df["total_delta"] > 0)
         & (df["delta_ratio"] >= MAIN_SIDE_DELTA_RATIO)
-    ].sort_values("total_delta", ascending=False).head(BOARD_TOP_N)
+    ].sort_values("net_inflow_wan", ascending=False).head(BOARD_TOP_N)
 
-    # 主卖板：delta 为负且占比足够
+    # 主卖板：delta 为负且占比足够，按流入资金升序（流出最多）
     sell_df = df[
         (df["total_delta"] < 0)
         & (df["delta_ratio"] <= -MAIN_SIDE_DELTA_RATIO)
-    ].sort_values("total_delta", ascending=True).head(BOARD_TOP_N)
+    ].sort_values("net_inflow_wan", ascending=True).head(BOARD_TOP_N)
 
     # 买卖趋于0：|delta|占比很小，按 |delta| 升序
     neutral_df = df[df["delta_ratio"].abs() <= NEUTRAL_DELTA_RATIO].copy()
@@ -294,6 +353,7 @@ def _to_display(df: pd.DataFrame) -> pd.DataFrame:
         "累计主买": df["total_buy"],
         "累计主卖": df["total_sell"],
         "累计delta": df["total_delta"],
+        "流入资金(万)": df["net_inflow_wan"].map(lambda x: f"{x:.2f}"),
         "日内涨幅": df["intraday_pct"].map(lambda x: f"{x:.2f}%"),
     })
     return out
@@ -306,7 +366,7 @@ def _to_display(df: pd.DataFrame) -> pd.DataFrame:
 class ThreeBoardDashboard:
     def __init__(self):
         self.fig, self.axes = plt.subplots(
-            1, 3, figsize=(18, 9), facecolor="#0f1419"
+            1, 3, figsize=(20, 9), facecolor="#0f1419"
         )
         self.fig.canvas.manager.set_window_title("全市场博弈 · 实时榜")
         titles = ["主买板", "买卖趋于0", "主卖板"]
@@ -349,8 +409,8 @@ class ThreeBoardDashboard:
             cellLoc="center",
         )
         table.auto_set_font_size(False)
-        table.set_fontsize(9)
-        table.scale(1.0, 1.35)
+        table.set_fontsize(8)
+        table.scale(1.0, 1.25)
 
         for (row, col), cell in table.get_celld().items():
             if row == 0:
@@ -395,6 +455,8 @@ def main():
         return
 
     game = MarketGameEngine(stock_df)
+    game.bootstrap_full()
+
     stop_event = threading.Event()
 
     worker = threading.Thread(

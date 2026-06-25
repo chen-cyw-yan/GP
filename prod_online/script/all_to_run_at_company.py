@@ -6,6 +6,7 @@ import block_analysis
 import get_now_stock_data as now_stock
 import fetch_threshold as threshold
 import import_tdx_block_detail as bk_detail
+import prod_online.script.tdx_zb_qsql  as qsql
 # ==============================
 # 日志配置
 # ==============================
@@ -36,6 +37,10 @@ def main():
     logger.info("="*30 + " 开始执行股票深度分析任务 " + "="*30)
     # deep_report.main()
     
+    logger.info("="*30 + " 开始执行趋势擒龙指标 " + "="*30)
+    qsql.main()
+
+
     logger.info("="*30 + " 执行完成 " + "="*30)
 if __name__ == '__main__':
     main()
