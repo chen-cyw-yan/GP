@@ -72,6 +72,15 @@ def barslast(cond):
 def calc_signal(df):
 
     df = df.sort_values("date").copy()
+    #=========================
+    # 相对强度
+    #=========================
+
+    df["RS"] = (df["close"] / df["index_close"])*1000000
+
+    df["RS_MA52"] = df["RS"].rolling(52).mean()
+
+    df["资金动能"] = (df["RS"] / df["RS_MA52"] - 1) * 10
 
     # 必须提前创建
     df["趋势擒龙"] = False
@@ -250,7 +259,15 @@ FROM gp.stock
 where `date` >=date_sub(now(),interval 120 day) 
 ORDER BY code, date
 """
-
+SQL_INDEX = """
+SELECT
+    date,
+    close AS index_close
+FROM gp.stock_index_d
+WHERE code='sh000001'
+AND date>=date_sub(now(),interval 120 day)
+ORDER BY date
+"""
 
 def push_results_to_feishu(res: pd.DataFrame) -> None:
     """逐行写入飞书多维表格。"""
@@ -276,7 +293,8 @@ def push_results_to_feishu(res: pd.DataFrame) -> None:
             "date": timestamp_ms,
             "close": pd.to_numeric(row["close"], errors="coerce"),
             "MA10": pd.to_numeric(row["MA10"], errors="coerce"),
-            "A3": pd.to_numeric(row["A3"], errors="coerce")
+            "A3": pd.to_numeric(row["A3"], errors="coerce"),
+            "资金动能": round(row["资金动能"],2),
             # "amount": pd.to_numeric(row["amount"], errors="coerce"),
         }
         # for key in ("close", "MA10", "A3", "amount"):
@@ -295,6 +313,10 @@ def push_results_to_feishu(res: pd.DataFrame) -> None:
 def main():
     print("开始读取数据...")
     all_df = pd.read_sql(SQL_ALL_STOCK, engine)
+
+    index_df = pd.read_sql(SQL_INDEX, engine)
+
+    all_df = all_df.merge(index_df, on="date", how="left")
     print(f"读取完成，共 {len(all_df):,} 条记录")
 
     result = []
@@ -308,8 +330,14 @@ def main():
         stock_df = all_df[all_df["code"] == code].copy()
         stock_df = calc_signal(stock_df)
         last_row = stock_df.iloc[-1]
-
-        if bool(last_row["趋势擒龙"]):
+        # print(last_row)
+        if (
+            bool(last_row["趋势擒龙"])
+            and
+            pd.notna(last_row["资金动能"])
+            and
+            last_row["资金动能"] > 0.5
+        ):
             result.append({
                 "code": last_row["code"],
                 "name": last_row["name"],
@@ -317,6 +345,7 @@ def main():
                 "close": round(last_row["close"], 2),
                 "MA10": round(last_row["MA10"], 2),
                 "A3": int(last_row["A3"]),
+                '资金动能':last_row["资金动能"],
                 "amount": last_row["amount"],
             })
 
