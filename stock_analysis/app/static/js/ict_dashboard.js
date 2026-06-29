@@ -11,6 +11,8 @@
   const ictStockTitle = document.getElementById("ict-stock-title");
   const ictStatus = document.getElementById("ict-status");
   const ictSummary = document.getElementById("ict-summary");
+  const listFavorites = document.getElementById("list-favorites");
+  const btnAddFavorite = document.getElementById("btn-add-favorite");
   const chartHost = document.getElementById("chart-ict");
 
   const pagerPoolPrev = document.getElementById("pager-pool-prev");
@@ -32,8 +34,22 @@
   const sumObBear = document.getElementById("sum-ob-bear");
 
   let activeCode = null;
+  let activeName = null;
+  let lastIctSource = "pullup";
+  let lastFavoriteStrategyLabel = null;
   let searchTimer = null;
   let loadToken = 0;
+
+  const Fav = window.DashboardFavorites;
+
+  const ICT_SOURCE_LABELS = {
+    pullup: "试盘信号股池",
+    recent_spike: "近期试盘（近7日≥2次）",
+    startup: "启动策列",
+    search: "检索",
+    manual: "手动加载",
+    favorite: "收藏列表",
+  };
 
   const poolState = {
     page: 1,
@@ -119,12 +135,14 @@
       meta +
       "</div>";
     div.addEventListener("click", function () {
-      loadIct(it.code);
+      lastIctSource = mode === "search" ? "search" : poolSelect.value || "pullup";
+      loadIct(it.code, lastIctSource);
     });
     div.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        loadIct(it.code);
+        lastIctSource = mode === "search" ? "search" : poolSelect.value || "pullup";
+        loadIct(it.code, lastIctSource);
       }
     });
     return div;
@@ -137,6 +155,57 @@
         !!activeCode && el.dataset.code === activeCode
       );
     });
+    renderFavoritesList();
+  }
+
+  function renderFavoritesList() {
+    if (!Fav || !listFavorites) return;
+    Fav.render(listFavorites, {
+      getActiveCode: function () {
+        return activeCode;
+      },
+      onSelect: function (entry) {
+        lastIctSource = "favorite";
+        lastFavoriteStrategyLabel =
+          entry.strategyLabel || ICT_SOURCE_LABELS.favorite;
+        loadIct(entry.code, "favorite");
+      },
+      onRemove: function () {
+        refreshActiveHighlight();
+      },
+    });
+  }
+
+  function strategyLabelForNewFavorite() {
+    if (lastIctSource === "favorite" && lastFavoriteStrategyLabel) {
+      return lastFavoriteStrategyLabel;
+    }
+    return ICT_SOURCE_LABELS[lastIctSource] || "ICT分析";
+  }
+
+  function addCurrentToFavorites() {
+    if (!activeCode) {
+      setStatus("请先加载一只股票", true);
+      return;
+    }
+    const code = String(activeCode).trim();
+    const name = activeName || code;
+    if (!Fav) {
+      setStatus("收藏模块未加载", true);
+      return;
+    }
+    const ok = Fav.add({
+      code: code,
+      name: name,
+      strategyLabel: strategyLabelForNewFavorite(),
+      addedAt: new Date().toISOString().slice(0, 10),
+    });
+    if (!ok) {
+      setStatus("收藏保存失败（浏览器可能禁止本地存储）", true);
+      return;
+    }
+    renderFavoritesList();
+    setStatus("已加入收藏");
   }
 
   function renderSummary(summary) {
@@ -192,8 +261,14 @@
     return res.json();
   }
 
-  async function loadIct(code) {
+  async function loadIct(code, source) {
     if (!code) return;
+    if (source !== undefined && source !== null && source !== "") {
+      lastIctSource = source;
+      if (source !== "favorite") {
+        lastFavoriteStrategyLabel = null;
+      }
+    }
     const token = ++loadToken;
     activeCode = code;
     refreshActiveHighlight();
@@ -216,8 +291,9 @@
       }
 
       const d = json.data;
+      activeName = String(d.name || "").trim() || code;
       ictStockTitle.textContent =
-        (d.name || "") + " (" + d.code + ") · " + (d.bars || ICT_BARS) + " 根K线";
+        activeName + " (" + d.code + ") · " + (d.bars || ICT_BARS) + " 根K线";
       renderSummary(d.summary);
       renderPlotly(d.plotly);
       setStatus(
@@ -468,14 +544,26 @@
 
   btnManual.addEventListener("click", function () {
     const c = (manualCode.value || "").trim();
-    if (c) loadIct(c);
+    if (c) loadIct(c, "manual");
   });
   manualCode.addEventListener("keydown", function (ev) {
     if (ev.key === "Enter") {
       const c = (manualCode.value || "").trim();
-      if (c) loadIct(c);
+      if (c) loadIct(c, "manual");
     }
   });
+
+  if (btnAddFavorite) {
+    btnAddFavorite.addEventListener("click", function () {
+      addCurrentToFavorites();
+    });
+  }
+
+  if (Fav) {
+    Fav.onChange(function () {
+      renderFavoritesList();
+    });
+  }
 
   window.addEventListener("resize", function () {
     if (window.Plotly && chartHost) {
@@ -483,5 +571,6 @@
     }
   });
 
+  renderFavoritesList();
   fetchPoolList();
 })();

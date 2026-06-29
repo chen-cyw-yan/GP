@@ -33,6 +33,46 @@ def normalize_side(side) -> str:
     return "neutral"
 
 
+def _page_ticks(page) -> list:
+    """TradePage 成交列表：新版 ticks，旧版 items。"""
+    ticks = getattr(page, "ticks", None)
+    if ticks is not None:
+        return list(ticks)
+    return list(getattr(page, "items", None) or [])
+
+
+def _tick_datetime(item, date_str: str) -> datetime:
+    """分笔时间：优先 trade_datetime，兼容旧版 time / time_label。"""
+    dt = getattr(item, "trade_datetime", None)
+    if dt is not None:
+        if hasattr(dt, "to_pydatetime"):
+            return dt.to_pydatetime()
+        if isinstance(dt, datetime):
+            return dt
+        return pd.to_datetime(dt).to_pydatetime()
+    if hasattr(item, "time"):
+        t = item.time
+        if t is not None:
+            if hasattr(t, "to_pydatetime"):
+                return t.to_pydatetime()
+            if isinstance(t, datetime):
+                return t
+            return pd.to_datetime(f"{date_str} {t}").to_pydatetime()
+    label = getattr(item, "time_label", None)
+    if label is not None:
+        return pd.to_datetime(f"{date_str} {label}").to_pydatetime()
+    return pd.to_datetime(date_str).to_pydatetime()
+
+
+def _fetch_day_trades(client, stock_code: str, date_str: str) -> list:
+    """拉取指定交易日全部分笔（7709 历史成交明细 0x0fc6）。"""
+    if hasattr(client, "get_history_trade_day"):
+        page = client.get_history_trade_day(stock_code, date_str)
+    else:
+        page = client.get_trades_all(stock_code, date_str)
+    return _page_ticks(page)
+
+
 def fetch_trades(
     stock_code: str,
     trading_days: int,
@@ -58,20 +98,13 @@ def fetch_trades(
 
             date_str = current.strftime("%Y-%m-%d")
             try:
-                page = client.get_trades_all(stock_code, date_str)
-                if not page.items:
+                ticks = _fetch_day_trades(client, stock_code, date_str)
+                if not ticks:
                     current -= timedelta(days=1)
                     continue
 
-                for item in page.items:
-                    t = item.time
-                    if hasattr(t, "to_pydatetime"):
-                        dt = t.to_pydatetime()
-                    elif isinstance(t, datetime):
-                        dt = t
-                    else:
-                        dt = pd.to_datetime(f"{date_str} {t}")
-
+                for item in ticks:
+                    dt = _tick_datetime(item, date_str)
                     rows.append(
                         {
                             "date": date_str,

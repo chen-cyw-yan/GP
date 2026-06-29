@@ -8,6 +8,15 @@
 </head>
 <body class="ict-dashboard-body">
     <div class="layout-ict">
+        <aside class="sidebar-fav" aria-label="收藏股票">
+            <div class="sidebar-fav-head">
+                <h2 class="sidebar-fav-title">收藏</h2>
+            </div>
+            <p class="sidebar-fav-hint">在右侧 ICT 标题旁点击「加入收藏」</p>
+            <div class="acc-scroll-list sidebar-fav-scroll">
+                <div class="fav-list" id="list-favorites"></div>
+            </div>
+        </aside>
         <aside class="sidebar-ict" aria-label="导航">
             <div class="sidebar-ict-head">
                 <h2>导航</h2>
@@ -85,6 +94,7 @@
                 <h2>ICT 结构分析</h2>
                 <div class="chart-header-right">
                     <div class="stock-title" id="ict-stock-title">请选择左侧股票</div>
+                    <button type="button" class="btn-fav-add" id="btn-add-favorite" title="将当前股票加入左侧收藏">加入收藏</button>
                 </div>
             </div>
 
@@ -116,6 +126,7 @@
         </main>
     </div>
 
+    <script src="{{ url_for('static', filename='js/dashboard_favorites.js') }}"></script>
     <script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
     <script src="{{ url_for('static', filename='js/ict_dashboard.js') }}"></script>
 </body>

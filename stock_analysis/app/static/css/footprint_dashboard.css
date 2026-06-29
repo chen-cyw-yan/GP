@@ -22,6 +22,150 @@ body.footprint-dashboard-body.fp-modal-open {
   min-height: 0;
 }
 
+.sidebar-fav {
+  width: 168px;
+  min-width: 148px;
+  max-width: 200px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.75rem 0.55rem;
+  background: #0f1419;
+  border-right: 1px solid #2a2e39;
+  box-sizing: border-box;
+}
+
+.sidebar-fav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebar-fav-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.sidebar-fav-hint {
+  margin: 0;
+  font-size: 0.66rem;
+  color: #787b86;
+  line-height: 1.35;
+}
+
+.sidebar-fav-scroll {
+  flex: 1;
+  min-height: 6rem;
+  overflow-y: auto;
+}
+
+.fav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.fav-item {
+  padding: 0.42rem 0.48rem;
+  border-radius: 8px;
+  border: 1px solid #30363d;
+  background: #161b22;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.fav-item:hover {
+  border-color: #58a6ff;
+  background: #1c2128;
+}
+
+.fav-item.active {
+  border-color: #58a6ff;
+  background: #1f2937;
+}
+
+.fav-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.fav-name {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #e6edf3;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fav-remove {
+  flex-shrink: 0;
+  width: 1.3rem;
+  height: 1.3rem;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: #21262d;
+  color: #8b949e;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fav-remove:hover {
+  background: #3d1f1f;
+  color: #f85149;
+}
+
+.fav-meta {
+  margin-top: 0.22rem;
+  font-size: 0.64rem;
+  color: #8b949e;
+  line-height: 1.35;
+}
+
+.fav-strategy {
+  color: #a8b3cf;
+  font-weight: 500;
+}
+
+.fav-empty {
+  font-size: 0.7rem;
+  color: #6e7681;
+  padding: 0.45rem 0.2rem;
+  text-align: center;
+}
+
+.btn-fav-add {
+  margin-top: 0.35rem;
+  padding: 0.28rem 0.52rem;
+  border: 1px solid #665500;
+  border-radius: 8px;
+  background: #2d2408;
+  color: #f0c14b;
+  font-size: 0.72rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-fav-add:hover {
+  background: #3d320a;
+  border-color: #f0c14b;
+}
+
+.btn-fav-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* —— 侧栏 —— */
 .sidebar-fp {
   width: 280px;

@@ -19,6 +19,8 @@
   const loadModalStatus = document.getElementById("fp-load-modal-status");
   const loadProgressBar = document.getElementById("fp-load-progress-bar");
   const footprintRoot = document.getElementById("footprint-root");
+  const listFavorites = document.getElementById("list-favorites");
+  const btnAddFavorite = document.getElementById("btn-add-favorite");
   const btnViewDaily = document.getElementById("btn-view-daily");
   const btnViewIntraday = document.getElementById("btn-view-intraday");
 
@@ -33,9 +35,22 @@
 
   let activeCode = null;
   let activeName = null;
+  let lastFpSource = "pullup";
+  let lastFavoriteStrategyLabel = null;
   let searchTimer = null;
   let viewMode = "daily";
   let loadToken = 0;
+
+  const Fav = window.DashboardFavorites;
+
+  const FP_SOURCE_LABELS = {
+    pullup: "试盘信号股池",
+    recent_spike: "近期试盘（近7日≥2次）",
+    startup: "启动策列",
+    search: "检索",
+    manual: "手动加载",
+    favorite: "收藏列表",
+  };
 
   const poolState = {
     page: 1,
@@ -123,12 +138,14 @@
       escapeHtml(meta) +
       "</div>";
     div.addEventListener("click", function () {
-      loadFootprint(it.code, it.name);
+      lastFpSource = mode === "search" ? "search" : poolSelect.value || "pullup";
+      loadFootprint(it.code, it.name, lastFpSource);
     });
     div.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        loadFootprint(it.code, it.name);
+        lastFpSource = mode === "search" ? "search" : poolSelect.value || "pullup";
+        loadFootprint(it.code, it.name, lastFpSource);
       }
     });
     return div;
@@ -138,6 +155,57 @@
     document.querySelectorAll(".stock-item").forEach(function (el) {
       el.classList.toggle("active", el.dataset.code === activeCode);
     });
+    renderFavoritesList();
+  }
+
+  function renderFavoritesList() {
+    if (!Fav || !listFavorites) return;
+    Fav.render(listFavorites, {
+      getActiveCode: function () {
+        return activeCode;
+      },
+      onSelect: function (entry) {
+        lastFpSource = "favorite";
+        lastFavoriteStrategyLabel =
+          entry.strategyLabel || FP_SOURCE_LABELS.favorite;
+        loadFootprint(entry.code, entry.name, "favorite");
+      },
+      onRemove: function () {
+        refreshActiveHighlight();
+      },
+    });
+  }
+
+  function strategyLabelForNewFavorite() {
+    if (lastFpSource === "favorite" && lastFavoriteStrategyLabel) {
+      return lastFavoriteStrategyLabel;
+    }
+    return FP_SOURCE_LABELS[lastFpSource] || "买卖足迹";
+  }
+
+  function addCurrentToFavorites() {
+    if (!activeCode) {
+      setStatus("请先加载一只股票", true);
+      return;
+    }
+    if (!Fav) {
+      setStatus("收藏模块未加载", true);
+      return;
+    }
+    const code = String(activeCode).trim();
+    const name = activeName || code;
+    const ok = Fav.add({
+      code: code,
+      name: name,
+      strategyLabel: strategyLabelForNewFavorite(),
+      addedAt: new Date().toISOString().slice(0, 10),
+    });
+    if (!ok) {
+      setStatus("收藏保存失败（浏览器可能禁止本地存储）", true);
+      return;
+    }
+    renderFavoritesList();
+    setStatus("已加入收藏");
   }
 
   function renderList(container, items, mode) {
@@ -315,9 +383,15 @@
     hideLoadModal(350);
   }
 
-  async function loadFootprint(code, name) {
+  async function loadFootprint(code, name, source) {
     const stockCode = String(code || "").trim();
     if (!stockCode) return;
+    if (source !== undefined && source !== null && source !== "") {
+      lastFpSource = source;
+      if (source !== "favorite") {
+        lastFavoriteStrategyLabel = null;
+      }
+    }
     activeCode = stockCode;
     activeName = name || stockCode;
     refreshActiveHighlight();
@@ -421,7 +495,7 @@
       setStatus("请输入股票代码", true);
       return;
     }
-    loadFootprint(code, null);
+    loadFootprint(code, null, "manual");
   });
   manualCode.addEventListener("keydown", function (ev) {
     if (ev.key === "Enter") btnManual.click();
@@ -438,6 +512,19 @@
     if (window.FootprintChart) window.FootprintChart.setViewMode("intraday");
   });
 
+  if (btnAddFavorite) {
+    btnAddFavorite.addEventListener("click", function () {
+      addCurrentToFavorites();
+    });
+  }
+
+  if (Fav) {
+    Fav.onChange(function () {
+      renderFavoritesList();
+    });
+  }
+
   setViewButtons();
+  renderFavoritesList();
   fetchStockPool();
 })();

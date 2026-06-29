@@ -8,6 +8,15 @@
 </head>
 <body class="footprint-dashboard-body">
     <div class="layout-footprint">
+        <aside class="sidebar-fav" aria-label="收藏股票">
+            <div class="sidebar-fav-head">
+                <h2 class="sidebar-fav-title">收藏</h2>
+            </div>
+            <p class="sidebar-fav-hint">在右侧标题旁点击「加入收藏」</p>
+            <div class="acc-scroll-list sidebar-fav-scroll">
+                <div class="fav-list" id="list-favorites"></div>
+            </div>
+        </aside>
         <aside class="sidebar-fp" aria-label="导航">
             <div class="sidebar-fp-head">
                 <h2>导航</h2>
@@ -85,6 +94,7 @@
                 <div class="fp-header-left">
                     <div class="fp-symbol" id="fp-stock-title">请选择左侧股票</div>
                     <div class="fp-meta" id="fp-meta">— Delta/CVD=手数差 · 净流入=金额差(元)</div>
+                    <button type="button" class="btn-fav-add" id="btn-add-favorite" title="将当前股票加入左侧收藏">加入收藏</button>
                 </div>
                 <div class="fp-legend">
                     <span><i class="dot dot-red"></i>主买(Ask)</span>
@@ -141,6 +151,7 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+    <script src="{{ url_for('static', filename='js/dashboard_favorites.js') }}"></script>
     <script src="{{ url_for('static', filename='js/footprint_chart.js') }}"></script>
     <script src="{{ url_for('static', filename='js/footprint_dashboard.js') }}"></script>
 </body>

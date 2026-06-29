@@ -94,8 +94,8 @@
     loading: false,
   };
 
-  const FAV_STORAGE_KEY = "kline_dashboard_favorites_v1";
-  const STRATEGY_LABELS = {
+  const Fav = window.DashboardFavorites;
+  const STRATEGY_LABELS = Fav ? Fav.STRATEGY_LABELS : {
     pullup: "拉升试盘策列",
     recentSpike: "近期试盘（近7日≥2次）",
     startup: "启动策列",
@@ -475,25 +475,6 @@
     return "pullup";
   }
 
-  function loadFavoritesFromStorage() {
-    try {
-      const raw = localStorage.getItem(FAV_STORAGE_KEY);
-      if (!raw) return [];
-      const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr : [];
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveFavoritesToStorage(items) {
-    try {
-      localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(items));
-    } catch (e) {
-      setStatus("收藏保存失败（浏览器可能禁止本地存储）", true);
-    }
-  }
-
   function strategyLabelForNewFavorite() {
     if (lastKlineSource === "favorite" && lastFavoriteStrategyLabel) {
       return lastFavoriteStrategyLabel;
@@ -512,63 +493,20 @@
   }
 
   function renderFavoritesList() {
-    if (!listFavorites) return;
-    const items = loadFavoritesFromStorage();
-    listFavorites.innerHTML = "";
-    if (!items.length) {
-      const empty = document.createElement("div");
-      empty.className = "fav-empty";
-      empty.textContent = "暂无收藏";
-      listFavorites.appendChild(empty);
-      return;
-    }
-    items.forEach(function (entry) {
-      const card = document.createElement("div");
-      card.className = "fav-item";
-      card.dataset.code = entry.code;
-      card.tabIndex = 0;
-      card.setAttribute("role", "button");
-      const dateStr = entry.addedAt
-        ? String(entry.addedAt).slice(0, 10)
-        : "—";
-      card.innerHTML =
-        '<div class="fav-item-head">' +
-        '<span class="fav-name">' +
-        escapeHtml(entry.name || entry.code || "") +
-        '</span><button type="button" class="fav-remove" aria-label="移除">×</button></div>' +
-        '<div class="fav-meta"><span class="fav-strategy">' +
-        escapeHtml(entry.strategyLabel || "—") +
-        "</span> · " +
-        escapeHtml(dateStr) +
-        "</div>";
-      const rm = card.querySelector(".fav-remove");
-      rm.addEventListener("click", function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const next = loadFavoritesFromStorage().filter(function (x) {
-          return x.code !== entry.code;
-        });
-        saveFavoritesToStorage(next);
-        renderFavoritesList();
-        refreshActiveHighlight();
-      });
-      card.addEventListener("click", function (ev) {
-        if (ev.target.closest(".fav-remove")) return;
+    if (!Fav || !listFavorites) return;
+    Fav.render(listFavorites, {
+      getActiveCode: function () {
+        return activeCode;
+      },
+      onSelect: function (entry) {
         lastFavoriteStrategyLabel =
           entry.strategyLabel || STRATEGY_LABELS.favorite;
         loadKline(entry.code, "favorite");
-      });
-      card.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          lastFavoriteStrategyLabel =
-            entry.strategyLabel || STRATEGY_LABELS.favorite;
-          loadKline(entry.code, "favorite");
-        }
-      });
-      listFavorites.appendChild(card);
+      },
+      onRemove: function () {
+        refreshActiveHighlight();
+      },
     });
-    refreshActiveHighlight();
   }
 
   function addCurrentToFavorites() {
@@ -576,21 +514,22 @@
       setStatus("请先加载一只股票", true);
       return;
     }
+    if (!Fav) {
+      setStatus("收藏模块未加载", true);
+      return;
+    }
     const code = String(activeCode).trim();
     const name = displayNameForFavoriteAdd() || code;
-    const strategyLabel = strategyLabelForNewFavorite();
-    const addedAt = new Date().toISOString().slice(0, 10);
-    let list = loadFavoritesFromStorage();
-    const rest = list.filter(function (x) {
-      return x.code !== code;
-    });
-    rest.unshift({
+    const ok = Fav.add({
       code: code,
       name: name,
-      strategyLabel: strategyLabel,
-      addedAt: addedAt,
+      strategyLabel: strategyLabelForNewFavorite(),
+      addedAt: new Date().toISOString().slice(0, 10),
     });
-    saveFavoritesToStorage(rest);
+    if (!ok) {
+      setStatus("收藏保存失败（浏览器可能禁止本地存储）", true);
+      return;
+    }
     renderFavoritesList();
     setStatus("已加入收藏");
   }
@@ -1093,11 +1032,7 @@
     document.querySelectorAll(".stock-item").forEach((el) => {
       el.classList.toggle("active", !!activeCode && el.dataset.code === activeCode);
     });
-    if (listFavorites) {
-      document.querySelectorAll(".fav-item").forEach((el) => {
-        el.classList.toggle("active", !!activeCode && el.dataset.code === activeCode);
-      });
-    }
+    renderFavoritesList();
   }
 
   async function enterSearchMode(q) {
@@ -1248,6 +1183,12 @@
   if (btnAddFavorite) {
     btnAddFavorite.addEventListener("click", function () {
       addCurrentToFavorites();
+    });
+  }
+
+  if (Fav) {
+    Fav.onChange(function () {
+      renderFavoritesList();
     });
   }
 
