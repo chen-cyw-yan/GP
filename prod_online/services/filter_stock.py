@@ -420,5 +420,9 @@ def filer_stock():
                 signal_seq = 0
 
     res_df = pd.DataFrame(result)
-    res_df=res_df.sort_values('日期',ascending=False)
+    # res_df=res_df.sort_values('日期',ascending=False)
     return res_df
+
+if __name__ == '__main__':
+    res_df=filer_stock()
+    print(res_df.head())

@@ -1,6 +1,6 @@
 from eltdx import TdxClient
 with TdxClient() as client:
-    qfq = client.get_kline("day", "sz302132", count=2,adjust="qfq")
+    qfq = client.get_kline("day", "sh600420", count=2,adjust="qfq")
     # print(qfq.bars)
     items=qfq.bars
     for item in items:
@@ -12,7 +12,7 @@ with TdxClient() as client:
         volume=item.volume_raw
         amount=item.amount_raw
         print(date,open,high,low,close,volume,amount)
-    table = client.helpers.stock_profile_table(["sz302132", "sh600000"])
+    table = client.helpers.stock_profile_table(["sz302132", "sh600420"])
     # print(table.rows[0])
     for row in table.rows:
         print("full_code",row.full_code, 

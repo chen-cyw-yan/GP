@@ -40,6 +40,44 @@ FEISHU_CHAT_ID = 'oc_cd642a7fec1dcd847e91b2e1775809d2'
 
 
 # =========================
+# eltdx 分笔兼容（新版 TradePage.ticks / TradeTick.trade_datetime）
+# =========================
+
+def page_ticks(page):
+    """TradePage 成交列表：新版 ticks，旧版 items。"""
+    ticks = getattr(page, "ticks", None)
+    if ticks is not None:
+        return list(ticks)
+    return list(getattr(page, "items", None) or [])
+
+
+def tick_time(item):
+    """分笔时间：优先 trade_datetime，兼容旧版 time / time_label。"""
+    dt = getattr(item, "trade_datetime", None)
+    if dt is not None:
+        return dt
+    if hasattr(item, "time"):
+        t = item.time
+        if t is not None:
+            return t
+    return getattr(item, "time_label", None)
+
+
+def tick_to_dict(item) -> dict:
+    """TradeTick -> 引擎 tick 字典。"""
+    t = tick_time(item)
+    return {
+        "time": t,
+        "datetime": pd.to_datetime(t),
+        "price": float(item.price),
+        "volume": float(item.volume),
+        "status": getattr(item, "status", getattr(item, "status_raw", None)),
+        "side": item.side,
+        "order_count": int(getattr(item, "order_count", 0) or 0),
+    }
+
+
+# =========================
 # 获取最近7个交易日
 # =========================
 
@@ -65,24 +103,8 @@ def get_history_ticks(
     code,
     trade_date
 ):
-    all_items = []
-    start = 0
-    while True:
-        page = client.get_trades(
-            code,
-            trade_date,
-            start=start,
-            count=200,
-            include_raw=True
-        )
-        items = list(page.items)
-        if not items:
-            break
-        all_items.extend(items)
-        if len(items) < 200:
-            break
-        start += 200
-    return all_items
+    page = client.get_trades_all(code, trade_date)
+    return page_ticks(page)
 
 # =========================
 # 构建分钟累计Delta
@@ -99,7 +121,7 @@ def build_intraday_curve(items):
         elif side == "sell":
             cumulative_delta -= volume
         cumulative_volume += volume
-        t = item.time
+        t = tick_time(item)
         if isinstance(t, datetime):
             minute_key = t.strftime("%H:%M")
         elif isinstance(t, str):
@@ -1065,7 +1087,7 @@ def make_uid(item):
 
     return (
 
-        str(item.time),
+        str(tick_time(item)),
 
         float(item.price),
 
@@ -1112,7 +1134,7 @@ def main():
         # 3. 全量初始化 (使用同一个 client)
         print("初始化全量逐笔...")
         full_page = client.get_trades_all(CODE)
-        full_items = full_page.items
+        full_items = page_ticks(full_page)
         print(f"全量数据条数: {len(full_items)}")
 
         seen = set()
@@ -1121,16 +1143,7 @@ def main():
             if uid in seen:
                 continue
             seen.add(uid)
-            tick = {
-                "time": item.time,
-                "datetime": pd.to_datetime(item.time),
-                "price": item.price,
-                "volume": item.volume,
-                "status": item.status,
-                "side": item.side,
-                "order_count": getattr(item, "order_count", 0)
-            }
-            analyzer.add_tick(tick)
+            analyzer.add_tick(tick_to_dict(item))
         print("全量初始化完成")
         analyzer.analyze()
 
@@ -1138,7 +1151,7 @@ def main():
         while True:
             try:
                 live_page = client.get_trades(CODE, start=0, count=600)
-                items = list(live_page.items)
+                items = page_ticks(live_page)
                 items.reverse()
                 new_count = 0
                 for item in items:
@@ -1146,16 +1159,7 @@ def main():
                     if uid in seen:
                         continue
                     seen.add(uid)
-                    tick = {
-                        "time": item.time,
-                        "datetime": pd.to_datetime(item.time),
-                        "price": item.price,
-                        "volume": item.volume,
-                        "status": item.status,
-                        "side": item.side,
-                        "order_count": getattr(item, "order_count", 0)
-                    }
-                    analyzer.add_tick(tick)
+                    analyzer.add_tick(tick_to_dict(item))
                     new_count += 1
                 
                 if new_count > 0:

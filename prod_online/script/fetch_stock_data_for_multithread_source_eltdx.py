@@ -94,11 +94,9 @@ def get_today_data():
 # 单只股票数据获取（线程执行）
 # ==============================
 def fetch_stock_data(row, count=242,retry=3):
-    symbol = row['full_code']
-    name = row['name']
-    circulating_shares=row['circulating_shares']
-    outstanding_share=row['total_shares']
-    print(circulating_shares,outstanding_share)
+    symbol = row['代码']
+    name = row['名称']
+    # print(circulating_shares,outstanding_share)
     # exit()
     qfq = client.get_kline("day",symbol,count=count,adjust="qfq")
     items=qfq.bars
@@ -121,8 +119,8 @@ def fetch_stock_data(row, count=242,retry=3):
             "close":close,
             "volume":volume,
             "amount":amount,
-            "outstanding_share":circulating_shares,
-            "turnover":round(amount/outstanding_share,2),
+            # "outstanding_share":circulating_shares,
+            # "turnover":round(amount/outstanding_share,2),
             "code":code,
             "name":name
         }
@@ -131,9 +129,10 @@ def fetch_stock_data(row, count=242,retry=3):
 
 def get_all_circulating_shares(dfls):
     cnt=dfls.shape[0]
-    cts=500
+    cts=200
     fetch_cnt=math.ceil(cnt/cts)
     df_ls=[]
+    not_gets=[]
     for i in tqdm.tqdm(range(fetch_cnt), desc="获取流通股数", unit="stock"):
         start=i*cts
         end=(i+1)*cts
@@ -141,6 +140,9 @@ def get_all_circulating_shares(dfls):
         codes=df['代码'].tolist()
         table = client.helpers.stock_profile_table(codes)
         for row in table.rows:
+            if row.circulating_shares is None:
+                not_gets.append(row.full_code)
+                continue
             dt={'full_code':row.full_code, 
                 'name':row.name, 
                 'last_price':row.last_price, 
@@ -150,6 +152,7 @@ def get_all_circulating_shares(dfls):
                 'total_shares':row.total_shares
             }
             df_ls.append(dt)
+    # print(not_gets)
     return pd.DataFrame(df_ls)
 
 
@@ -167,14 +170,42 @@ def main():
     today_data_df = get_today_data()
 
     cirdf=get_all_circulating_shares(today_data_df)
-    # print(cirdf.head())
-    # exit()
+    sql = f"""
+    REPLACE INTO gp.stock_basic_info(`{'`,`'.join(cirdf.columns)}`)
+    VALUES ({','.join(['%s' for _ in range(cirdf.shape[1])])})
+    """
+    toSql(sql=sql, rows=cirdf.values.tolist())
+
+
+
     df_ls=[]
-    for index,row in tqdm.tqdm(cirdf.iterrows(),desc="日线数据", unit="stock"):
+    for index,row in tqdm.tqdm(today_data_df.iterrows(),total=today_data_df.shape[0],desc="日线数据", unit="stock"):
         df=fetch_stock_data(row)
         df_ls.append(df)
     big_df = pd.concat(df_ls, ignore_index=True)
-    print(big_df.tail())
+    # print(big_df.tail())
+    base_stock_sql="""
+        select full_code,circulating_shares,total_shares from gp.stock_basic_info
+    """
+    base_stock_df=pd.read_sql(base_stock_sql,engine)
+
+    big_df=big_df.merge(base_stock_df, left_on="code", right_on="full_code", how="left")
+    big_df=big_df.drop(columns=["full_code"], errors="ignore")
+
+    big_df["turnover"]=np.where(
+        big_df["circulating_shares"].fillna(0) > 0,
+        big_df["amount"] / big_df["circulating_shares"],
+        0,
+    )
+    big_df["circulating_shares"]=big_df["circulating_shares"].fillna(0)
+
+    big_df=big_df[[
+        "date", "open", "high", "low", "close", "volume", "amount",
+        "code", "name", "turnover", "circulating_shares",
+    ]]
+    big_df=big_df.rename(columns={"circulating_shares": "outstanding_share"})
+    print(big_df.columns)
+    # exit()
     sql = f"""
     REPLACE INTO gp.stock(`{'`,`'.join(big_df.columns)}`)
     VALUES ({','.join(['%s' for _ in range(big_df.shape[1])])})
