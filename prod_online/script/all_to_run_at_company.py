@@ -38,7 +38,7 @@ def main():
     # deep_report.main()
     
     logger.info("="*30 + " 开始执行趋势擒龙指标 " + "="*30)
-    # qsql.main()
+    qsql.main()
 
 
     logger.info("="*30 + " 执行完成 " + "="*30)

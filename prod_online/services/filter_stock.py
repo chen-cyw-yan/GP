@@ -86,7 +86,10 @@ def volume_expand(df, base_days=5, min_ratio=1.5, max_ratio=3):# 成交量放大
 def is_valid_stock(df):
     if len(df) < 30:
         return False
-
+    # print(has_limit_up(df, window=15) ,
+    #     has_up_gap(df, lookback=10) ,
+    #     pre_rise_strong_and_today(df, days=3) ,
+    #     volume_expand(df, base_days=5, min_ratio=1.5, max_ratio=3))
     return (
         has_limit_up(df, window=15) and
         has_up_gap(df, lookback=10) and
@@ -379,24 +382,26 @@ def filer_stock():
 
     logger.info('剔除高位票')
     # df=df.loc[~(df['异动类型'].str.contains('10日涨跌幅')|df['异动类型'].str.contains('10日涨跌幅'))]
-    df=df.loc[~df['异动类型'].str.contains('10日涨跌幅')]
+    # df=df.loc[~df['异动类型'].str.contains('10日涨跌幅')]
     logger.info('剔除高位票完成')
-
+    logger.info(df.index.size)
     for code, g in tqdm.tqdm(df.groupby("code")):
         g = g.sort_values("date").reset_index(drop=True)
 
         # ⭐ 只保留最近60条记录
         if len(g) > 60:
             g = g.iloc[-60:].reset_index(drop=True)
-
+        # logger.info(len(g))
         in_signal = False
         signal_seq = 0
 
         for i in range(30, len(g)):
+            
             window = g.iloc[:i + 1]
             is_signal = is_valid_stock(window)
-
+            
             if is_signal:
+                print(code,i,is_signal)
                 if not in_signal:
                     in_signal = True
                     signal_seq = 1
@@ -418,9 +423,10 @@ def filer_stock():
             else:
                 in_signal = False
                 signal_seq = 0
-
+    print(result)
     res_df = pd.DataFrame(result)
-    # res_df=res_df.sort_values('日期',ascending=False)
+    print(res_df.columns)
+    res_df=res_df.sort_values('日期',ascending=False)
     return res_df
 
 if __name__ == '__main__':
