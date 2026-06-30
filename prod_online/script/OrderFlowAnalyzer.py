@@ -349,8 +349,7 @@ class OrderFlowAnalyzer:
         ):
 
             msg ={"text": f"""
-🚀 股票异动提醒
-股票: {CODE}-{NAME}
+🚀 股票异动提醒 股票: {CODE}-{NAME}
 时间: {datetime.now()}
 最新价: {latest_price}
 30秒Delta: {delta}
