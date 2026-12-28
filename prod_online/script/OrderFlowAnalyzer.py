@@ -51,6 +51,44 @@ def page_ticks(page):
     return list(getattr(page, "items", None) or [])
 
 
+def fetch_history_trades_all(client, code, trade_date):
+    """单日全部分笔：eltdx 3.x 用 trades.all_history，旧版用 get_trades_all。"""
+    trades = getattr(client, "trades", None)
+    if trades is not None and hasattr(trades, "all_history"):
+        return trades.all_history(code, trade_date)
+    if hasattr(client, "get_history_trade_day"):
+        return client.get_history_trade_day(code, trade_date)
+    return client.get_trades_all(code, trade_date)
+
+
+def fetch_today_trades_all(client, code):
+    """当日全部分笔：eltdx 3.x 用 trades.all_today，旧版用 get_trades_all。"""
+    trades = getattr(client, "trades", None)
+    if trades is not None and hasattr(trades, "all_today"):
+        return trades.all_today(code)
+    return client.get_trades_all(code)
+
+
+def fetch_today_trades(client, code, start=0, count=600):
+    """当日分页分笔：eltdx 3.x 用 trades.today，旧版用 get_trades。"""
+    trades = getattr(client, "trades", None)
+    if trades is not None and hasattr(trades, "today"):
+        return trades.today(code, start=start, count=count)
+    return client.get_trades(code, start=start, count=count)
+
+
+def ticks_chronological(items):
+    """统一为时间正序。旧版 get_trades 常为倒序，新版 today 页内已是正序。"""
+    items = list(items)
+    if len(items) < 2:
+        return items
+    first = str(tick_time(items[0]))
+    last = str(tick_time(items[-1]))
+    if first > last:
+        items.reverse()
+    return items
+
+
 def tick_time(item):
     """分笔时间：优先 trade_datetime，兼容旧版 time / time_label。"""
     dt = getattr(item, "trade_datetime", None)
@@ -63,18 +101,76 @@ def tick_time(item):
     return getattr(item, "time_label", None)
 
 
-def tick_to_dict(item) -> dict:
-    """TradeTick -> 引擎 tick 字典。"""
+def tick_to_dict(item, recv_time=None) -> dict:
+    """TradeTick -> 引擎 tick 字典。
+
+    通达信分笔只有分钟精度。实时新增成交用接收时间做滑动窗口时钟；
+    初始化成交先保留交易所分钟时间，随后再铺到该分钟内。
+    """
     t = tick_time(item)
+    exchange_dt = pd.to_datetime(t)
+    event_time = pd.Timestamp(recv_time) if recv_time is not None else exchange_dt
     return {
         "time": t,
-        "datetime": pd.to_datetime(t),
+        "datetime": event_time,
+        "exchange_datetime": exchange_dt,
         "price": float(item.price),
         "volume": float(item.volume),
         "status": getattr(item, "status", getattr(item, "status_raw", None)),
         "side": item.side,
         "order_count": int(getattr(item, "order_count", 0) or 0),
     }
+
+
+def assign_init_event_times(tick_dicts, now=None):
+    """把同一分钟内的初始化成交均匀铺开，得到近似秒级时间。"""
+    if not tick_dicts:
+        return tick_dicts
+
+    now_ts = pd.Timestamp(now or datetime.now())
+    result = []
+    i = 0
+    n = len(tick_dicts)
+    while i < n:
+        minute_ts = pd.Timestamp(
+            tick_dicts[i]["exchange_datetime"]
+        ).floor("min")
+        j = i + 1
+        while j < n and pd.Timestamp(
+            tick_dicts[j]["exchange_datetime"]
+        ).floor("min") == minute_ts:
+            j += 1
+
+        group = tick_dicts[i:j]
+        start = minute_ts
+        end = minute_ts + pd.Timedelta(minutes=1)
+        if end > now_ts:
+            end = now_ts
+        span = max((end - start).total_seconds(), 0.001)
+        count = len(group)
+        for k, tick in enumerate(group):
+            event_time = start + pd.Timedelta(
+                seconds=span * (k + 0.5) / count
+            )
+            if event_time > now_ts:
+                event_time = now_ts
+            new_tick = dict(tick)
+            new_tick["datetime"] = event_time
+            result.append(new_tick)
+        i = j
+    return result
+
+
+def slice_sliding_window(df, now=None, window_seconds=WINDOW_SECONDS):
+    """按当前时刻截取最近 window_seconds 秒的滑动窗口。"""
+    if df.empty:
+        return df
+    now_ts = pd.Timestamp(now or datetime.now())
+    start_ts = now_ts - pd.Timedelta(seconds=window_seconds)
+    return df[
+        (df["datetime"] > start_ts)
+        & (df["datetime"] <= now_ts)
+    ].copy()
 
 
 # =========================
@@ -103,7 +199,7 @@ def get_history_ticks(
     code,
     trade_date
 ):
-    page = client.get_trades_all(code, trade_date)
+    page = fetch_history_trades_all(client, code, trade_date)
     return page_ticks(page)
 
 # =========================
@@ -772,21 +868,16 @@ class OrderFlowAnalyzer:
         latest_price = df.iloc[-1]["price"]
 
         # =========================
-        # 最近窗口
+        # 30秒滑动窗口：以当前时刻为右端，每秒向前滑动
         # =========================
 
-        latest_time = df.iloc[-1]["datetime"]
-
-        window_df = df[
-            (
-                latest_time
-                - df["datetime"]
-            ).dt.total_seconds()
-            <= WINDOW_SECONDS
-        ]
-
-        if window_df.empty:
-            return
+        now_ts = pd.Timestamp.now()
+        window_start = now_ts - pd.Timedelta(seconds=WINDOW_SECONDS)
+        window_df = slice_sliding_window(
+            df,
+            now=now_ts,
+            window_seconds=WINDOW_SECONDS
+        )
 
         # =========================
         # 窗口统计
@@ -810,7 +901,7 @@ class OrderFlowAnalyzer:
         delta_zscore = self.calc_delta_zscore(window_df)
         delta_efficiency = self.calc_delta_efficiency(window_df)
         delta_momentum = self.calc_delta_momentum(window_df)
-        current_minute = latest_time.strftime(
+        current_minute = now_ts.strftime(
             "%H:%M"
         )
         today_delta = (
@@ -879,10 +970,16 @@ class OrderFlowAnalyzer:
         print(f"VWAP(30s): {vwap}")
 
         # =========================
-        # 30秒窗口
+        # 30秒滑动窗口
         # =========================
 
-        print("\n===== 30秒窗口 =====")
+        print("\n===== 30秒滑动窗口 =====")
+        print(
+            f"窗口区间: "
+            f"{window_start.strftime('%H:%M:%S')} ~ "
+            f"{now_ts.strftime('%H:%M:%S')}"
+        )
+        print(f"窗口成交笔数: {len(window_df)}")
 
         print(f"主动买量: {stats['buy_volume']}")
 
@@ -1132,39 +1229,44 @@ def main():
 
         # 3. 全量初始化 (使用同一个 client)
         print("初始化全量逐笔...")
-        full_page = client.get_trades_all(CODE)
+        full_page = fetch_today_trades_all(client, CODE)
         full_items = page_ticks(full_page)
         print(f"全量数据条数: {len(full_items)}")
 
         seen = set()
+        init_ticks = []
         for item in full_items:
             uid = make_uid(item)
             if uid in seen:
                 continue
             seen.add(uid)
-            analyzer.add_tick(tick_to_dict(item))
+            init_ticks.append(tick_to_dict(item))
+        for tick in assign_init_event_times(init_ticks):
+            analyzer.add_tick(tick)
         print("全量初始化完成")
         analyzer.analyze()
 
-        # 4. 增量实时循环
+        # 4. 增量实时循环：有无新成交都刷新滑动窗口
         while True:
             try:
-                live_page = client.get_trades(CODE, start=0, count=600)
-                items = page_ticks(live_page)
-                items.reverse()
+                live_page = fetch_today_trades(client, CODE, start=0, count=600)
+                items = ticks_chronological(page_ticks(live_page))
                 new_count = 0
+                recv_time = datetime.now()
                 for item in items:
                     uid = make_uid(item)
                     if uid in seen:
                         continue
                     seen.add(uid)
-                    analyzer.add_tick(tick_to_dict(item))
+                    analyzer.add_tick(
+                        tick_to_dict(item, recv_time=recv_time)
+                    )
                     new_count += 1
-                
+
                 if new_count > 0:
                     print(f"\n新增成交: {new_count}")
-                    analyzer.analyze()
-                
+                analyzer.analyze()
+
                 time.sleep(SLEEP_SECONDS)
             except Exception as e:
                 print("异常:", e)
